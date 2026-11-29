@@ -1,8 +1,8 @@
 {
- "version": "2.1",
- "notes": "용량 정리 버튼 추가 (지난 편을 작게 보관)",
+ "version": "2.2",
+ "notes": "용량 정리를 되돌릴 수 있는 방식으로 교체: 추출 클립 비우기/복구(화질 그대로), 편 통째로 다른 드라이브에 옮기기/되돌리기. 화질 낮추는 기능은 삭제",
  "files": {
-  "atoz_tool.py": "3991a20ea88bb80b195a6329667ebbe8d5fc7a3a7b46efdb4b6ef69b0daf0d06",
+  "atoz_tool.py": "219e1de9ef9b67d17b21862f40b534cb4690d5bfc62b80ad3219371323170dcd",
   "bake.py": "f679b1e5a6cf25f54745339c4f9a5073fecf8bd58f843a7d47f3fdaa07e59a66",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f2e43c8622f8f351e3471c4e94363df72cfc3e955049e9820a49a153a86b0368",
