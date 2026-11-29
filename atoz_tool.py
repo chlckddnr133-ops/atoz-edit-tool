@@ -6,7 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "2.0"
+VERSION = "2.1"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
@@ -187,6 +187,76 @@ def backup_capcut(log, quiet=False):
     return dst
 
 
+VID_EXT = (".mp4", ".mkv", ".webm", ".m4v")
+ARCH_LOG = "_보관기록.json"
+ARCH_MIN = 30_000_000          # 이보다 작은 파일은 그냥 둠
+ARCH_KBPS = 1500               # 이미 이 정도로 작으면 건너뜀
+
+
+def dir_stats(d):
+    """폴더 용량(바이트), 줄일 수 있는 영상 용량, 마지막 수정 시각"""
+    tot = big = 0; mt = 0; done = load_arch(d)
+    for dp, dns, fs in os.walk(d):
+        for f in fs:
+            q = os.path.join(dp, f)
+            try: sz = os.path.getsize(q); m = os.path.getmtime(q)
+            except OSError: continue
+            tot += sz; mt = max(mt, m)
+            if f.lower().endswith(VID_EXT) and sz >= ARCH_MIN and os.path.relpath(q, d) not in done: big += sz
+    return tot, big, mt
+
+
+def load_arch(d):
+    try: return json.load(open(os.path.join(d, ARCH_LOG), encoding="utf-8"))
+    except Exception: return {}
+
+
+def archive_dir(d, log, status=lambda m: None):
+    """폴더 안 큰 영상을 같은 이름·같은 길이의 작은 영상으로 바꿔 끼움. 반환: (줄인 바이트, 바꾼 개수)"""
+    done = load_arch(d); saved = 0; n = 0; vids = []
+    for dp, dns, fs in os.walk(d):
+        for f in fs:
+            q = os.path.join(dp, f)
+            if f.lower().endswith(VID_EXT) and not f.endswith(".보관중.mp4") and os.path.getsize(q) >= ARCH_MIN and os.path.relpath(q, d) not in done: vids.append(q)
+    vids.sort(key=lambda q: -os.path.getsize(q))
+    for k, src in enumerate(vids, 1):
+        rel = os.path.relpath(src, d); sz = os.path.getsize(src); dur = probe_dur(src)
+        if dur <= 0: log(f"  건너뜀 (못 읽음): {rel}"); continue
+        if sz * 8 / dur / 1000 < ARCH_KBPS:
+            done[rel] = {"skip": "already small"}; continue
+        free = shutil.disk_usage(os.path.dirname(src)).free
+        if free < sz * 0.35 + 300_000_000: log(f"  건너뜀 (빈 공간 부족): {rel}"); continue
+        tmp = os.path.splitext(src)[0] + ".보관중.mp4"
+        cmd = ["ffmpeg", "-y", "-nostdin", "-v", "error", "-hwaccel", "auto", "-i", src, "-map", "0:v:0", "-map", "0:a?", "-vf", "scale=-2:'min(720,ih)'",
+               "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", tmp]
+        pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **NOWIN)
+        for line in pr.stdout:
+            if line.startswith("out_time_ms="):
+                try: status(f"보관 중 {k}/{len(vids)}  {os.path.basename(src)}  {mmss(int(line.split('=')[1]) / 1e6)} / {mmss(dur)}")
+                except ValueError: pass
+        pr.wait()
+        ok = pr.returncode == 0 and os.path.exists(tmp) and abs(probe_dur(tmp) - dur) < 0.7
+        if not ok or os.path.getsize(tmp) > sz * 0.8:
+            try: os.remove(tmp)
+            except OSError: pass
+            if ok: done[rel] = {"skip": "not smaller"}
+            else: log(f"  실패 — 원래 파일 그대로 둠: {rel}")
+            continue
+        nsz = os.path.getsize(tmp); dst = src if src.lower().endswith(".mp4") else src   # 이름·위치 그대로 (캡컷 연결 유지)
+        try: os.replace(tmp, dst)
+        except OSError:
+            try: os.remove(tmp)
+            except OSError: pass
+            log(f"  건너뜀 (다른 프로그램이 쓰는 중 — 캡컷을 끄고 다시): {rel}"); continue
+        saved += sz - nsz; n += 1; done[rel] = {"before": sz, "after": nsz, "day": time.strftime("%Y-%m-%d")}
+        log(f"  ✔ {rel}   {sz / 1e6:,.0f}MB → {nsz / 1e6:,.0f}MB")
+        try: json.dump(done, open(os.path.join(d, ARCH_LOG), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+        except Exception: pass
+    try: json.dump(done, open(os.path.join(d, ARCH_LOG), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    except Exception: pass
+    status(""); return saved, n
+
+
 RULES = """[대표님 기준 — 내보내기 전에 확인]
 
 컷
@@ -308,6 +378,7 @@ class App(tk.Tk):
         ttk.Button(r, text="대표님 기준 체크리스트", command=self.show_rules).pack(side="left")
         self.b_bu = ttk.Button(r, text="캡컷 프로젝트 백업", command=self.do_backup); self.b_bu.pack(side="left", padx=8)
         ttk.Button(r, text="백업 폴더 열기", command=lambda: (os.makedirs(BACKUP_DIR, exist_ok=True), self.open_dir(BACKUP_DIR))).pack(side="left")
+        ttk.Button(r, text="용량 정리", command=self.show_archive).pack(side="left", padx=8)
         ttk.Button(r, text="업데이트 확인", command=self.do_update).pack(side="right")
         try:
             ico = os.path.join(HERE, "atoz.ico")
@@ -512,6 +583,46 @@ class App(tk.Tk):
     def show_rules(self):
         w = tk.Toplevel(self); w.title("대표님 기준 체크리스트"); w.geometry("560x560")
         t = tk.Text(w, wrap="word", padx=12, pady=10); t.pack(fill="both", expand=True); t.insert("1.0", RULES); t.config(state="disabled")
+
+    def show_archive(self):
+        root = os.path.join(desktop(), "포커프로젝트")
+        if not os.path.isdir(root): messagebox.showinfo("안내", "바탕화면에 '포커프로젝트' 폴더가 없어요."); return
+        w = tk.Toplevel(self); w.title("용량 정리 — 지난 편을 작게 보관"); w.geometry("720x520"); w.transient(self)
+        ttk.Label(w, text="끝난 편을 고르면, 그 안의 큰 영상을 같은 이름의 작은 영상(720p)으로 바꿔요.\n"
+                          "· 캡컷 프로젝트는 그대로 열려요 (화질만 낮아짐)\n· 원래 화질은 사라져서 되돌릴 수 없어요 → 이미 올린 편만 고르세요\n· 지금 편집 중인 편은 고르지 마세요",
+                  justify="left").pack(anchor="w", padx=12, pady=(10, 6))
+        info = tk.StringVar(value="폴더 용량 계산 중..."); ttk.Label(w, textvariable=info, foreground="gray").pack(anchor="w", padx=12)
+        box = ttk.Frame(w); box.pack(fill="both", expand=True, padx=12, pady=6)
+        rows = []
+        def fill(stats):
+            free = shutil.disk_usage(root).free
+            for name, tot, big, mt in stats:
+                v = tk.BooleanVar(value=False); days = int((time.time() - mt) / 86400) if mt else 0
+                txt = f"{name}    전체 {tot / 1e9:.1f}GB  ·  줄일 수 있는 영상 {big / 1e9:.1f}GB  ·  마지막 작업 {days}일 전" + ("" if big else "   (이미 정리됨)")
+                cb = ttk.Checkbutton(box, text=txt, variable=v); cb.pack(anchor="w", pady=2)
+                if not big: cb.state(["disabled"])
+                rows.append((name, v, big))
+            info.set(f"남은 디스크 공간 {free / 1e9:.1f}GB  ·  고화질 영상일수록 많이 줄어요 (2시간 영상 하나에 10~30분쯤 걸릴 수 있어요)")
+        def scan():
+            st = []
+            for name in sorted(os.listdir(root)):
+                d = os.path.join(root, name)
+                if os.path.isdir(d): st.append((name,) + dir_stats(d))
+            self.q.put(("call", lambda: fill(st) if w.winfo_exists() else None))
+        threading.Thread(target=scan, daemon=True).start()
+        def go():
+            picked = [n for n, v, big in rows if v.get() and big]
+            if not picked: messagebox.showinfo("안내", "정리할 편을 체크해 주세요.", parent=w); return
+            if not messagebox.askyesno("확인", "이 편들의 영상을 작은 화질로 바꿔요:\n\n  " + "\n  ".join(picked) + "\n\n원래 화질은 되돌릴 수 없어요. 캡컷은 껐나요?\n계속할까요?", parent=w): return
+            w.destroy()
+            def job():
+                tot = 0; cnt = 0; t = time.time()
+                for name in picked:
+                    self.log(f"보관 시작: {name}"); a, b = archive_dir(os.path.join(root, name), self.log, self.status); tot += a; cnt += b
+                self.log(f"✔ 용량 정리 끝: 영상 {cnt}개, {tot / 1e9:.2f}GB 확보 ({int((time.time() - t) // 60)}분 걸림)  ·  남은 공간 {shutil.disk_usage(root).free / 1e9:.1f}GB")
+            self.run_job(job)
+        bt = ttk.Frame(w); bt.pack(fill="x", padx=12, pady=10)
+        ttk.Button(bt, text="체크한 편 작게 보관", command=go).pack(side="right"); ttk.Button(bt, text="닫기", command=w.destroy).pack(side="right", padx=8)
 
     def do_backup(self):
         self.run_job(lambda: backup_capcut(self.log))
