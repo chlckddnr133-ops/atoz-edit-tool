@@ -1,0 +1,12 @@
+{
+ "version": "2.0",
+ "notes": "첫 버전",
+ "files": {
+  "atoz_tool.py": "0c3e35673495e4e6fbe10645d75970d765d5b0e4ff71c3f51be081d637ef4ed2",
+  "bake.py": "f679b1e5a6cf25f54745339c4f9a5073fecf8bd58f843a7d47f3fdaa07e59a66",
+  "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
+  "pe_core.py": "f2e43c8622f8f351e3471c4e94363df72cfc3e955049e9820a49a153a86b0368",
+  "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",
+  "pe_brush38.py": "e784b1a63f6555153c1cf09ab85781c77da47a1f2822872fa0d83ea81e47454b"
+ }
+}
