@@ -1,12 +1,14 @@
 {
- "version": "2.2",
- "notes": "용량 정리를 되돌릴 수 있는 방식으로 교체: 추출 클립 비우기/복구(화질 그대로), 편 통째로 다른 드라이브에 옮기기/되돌리기. 화질 낮추는 기능은 삭제",
+ "version": "3.0",
+ "notes": "v3.0: 용량 진단(없어도 되는 것 정리·클립 비우기/복구·편 옮기기·어디가 용량 먹는지 보기), 올리기 전 검사, 캡컷 백업 되살리기, 남은 공간 표시, 긴 작업 끝 알림·절전 방지, 기록 복사, 작업 순서 안내",
  "files": {
-  "atoz_tool.py": "219e1de9ef9b67d17b21862f40b534cb4690d5bfc62b80ad3219371323170dcd",
+  "atoz_tool.py": "1bb0ed333cd5081a0dbd5580a97da05ee49bb86fc9f606c5a3fb35925680635b",
   "bake.py": "f679b1e5a6cf25f54745339c4f9a5073fecf8bd58f843a7d47f3fdaa07e59a66",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f2e43c8622f8f351e3471c4e94363df72cfc3e955049e9820a49a153a86b0368",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",
-  "pe_brush38.py": "e784b1a63f6555153c1cf09ab85781c77da47a1f2822872fa0d83ea81e47454b"
+  "pe_brush38.py": "e784b1a63f6555153c1cf09ab85781c77da47a1f2822872fa0d83ea81e47454b",
+  "space.py": "d9c27783b755c63599f4fa4b54d972f21dbf8a2a29bc0f928543b4e8f6e9e8ec",
+  "check.py": "be859b6936eba1b45bf717a960840bae344d511ca99a3956228d473b7a13dc83"
  }
 }

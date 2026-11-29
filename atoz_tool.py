@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
-"""아토즈 편집도구 — ① 영상 받기 ② 라이트 만들기 ③ 굽기 ④ 캡컷 빨간색 복구"""
+"""아토즈 편집도구 — ① 영상 받기 ② 라이트 만들기 ③ 굽기 ④ 캡컷 빨간색 복구 + 올리기 전 검사 · 용량 진단 · 백업 되살리기"""
 import os, sys, json, time, glob, queue, shutil, threading, subprocess, traceback
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "2.2"
+VERSION = "3.0"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
@@ -62,6 +62,7 @@ PLAN_DIR = os.path.join(HERE, "클로드가_준것")
 SET_P = os.path.join(HERE, "settings.json")
 NOWIN = dict(creationflags=0x08000000) if os.name == "nt" else {}
 PLAN_GLOB = "굽기데이터*.json"
+_LOCK = None
 
 
 def load_set():
@@ -187,133 +188,101 @@ def backup_capcut(log, quiet=False):
     return dst
 
 
-CUT_LOG = "_자른기록.json"       # 추출 클립 폴더에 있는 '어디를 잘랐는지' 기록
-EMPTY_LOG = "_비움.json"
+def restore_capcut(zpath, project, log):
+    """백업 zip 에서 프로젝트 하나를 되살림. 지금 상태를 먼저 백업해 두므로 이것도 되돌릴 수 있음. 반환: 되살린 파일 수"""
+    import capcut_fix
+    roots = [os.path.realpath(r) for r in capcut_fix.draft_roots()]
+    if not roots: raise RuntimeError("캡컷 프로젝트 폴더를 못 찾았어요.")
+    root = roots[0]
+    snap = backup_capcut(log, quiet=True)
+    if snap: log(f"  (되살리기 전 지금 상태도 백업해 뒀어요: {os.path.basename(snap)})")
+    n = 0; base = os.path.join(root, project)
+    with zipfile.ZipFile(zpath) as z:
+        for m in z.infolist():
+            name = m.filename.replace("\\", "/")
+            if m.is_dir() or not name.startswith(project + "/"): continue
+            dst = os.path.normpath(os.path.join(root, *name.split("/")))
+            if not (dst.startswith(base + os.sep)): continue          # 폴더 밖으로 나가는 이름은 무시
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with z.open(m) as fi, open(dst + ".되살리는중", "wb") as fo: shutil.copyfileobj(fi, fo)
+            os.replace(dst + ".되살리는중", dst); n += 1
+    if not n: raise RuntimeError("그 백업 안에 이 프로젝트가 없어요.")
+    log(f"✔ '{project}' 프로젝트를 {os.path.basename(zpath)[7:22]} 백업 상태로 되살렸어요 (파일 {n}개). 캡컷을 켜서 확인하세요.")
+    return n
 
 
-def folder_size(d):
-    tot = 0
-    for dp, dns, fs in os.walk(d):
-        for f in fs:
-            try: tot += os.path.getsize(os.path.join(dp, f))
-            except OSError: pass
-    return tot
-
-
-def clip_folders(root):
-    """포커프로젝트 안의 추출 클립 폴더들: [(편 이름, 폴더 경로, 기록)]"""
+def backup_list():
+    """[(zip 경로, '11/29 21:30', [프로젝트 이름들])] 새것부터"""
     out = []
-    for ep in sorted(os.listdir(root)):
-        epd = os.path.join(root, ep)
-        if not os.path.isdir(epd): continue
-        for sub in sorted(os.listdir(epd)):
-            d = os.path.join(epd, sub); rec = os.path.join(d, CUT_LOG)
-            if os.path.isdir(d) and os.path.isfile(rec):
-                try: out.append((ep, d, json.load(open(rec, encoding="utf-8"))))
-                except Exception: pass
+    for zp in sorted(glob.glob(os.path.join(BACKUP_DIR, "캡컷프로젝트_*.zip")), reverse=True):
+        try:
+            with zipfile.ZipFile(zp) as z: names = sorted({n.replace("\\", "/").split("/")[0] for n in z.namelist() if "/" in n.replace("\\", "/")})
+            st = os.path.basename(zp)[7:22]; out.append((zp, f"{st[4:6]}/{st[6:8]} {st[9:11]}:{st[11:13]}", names))
+        except Exception: pass
     return out
 
 
-def capcut_used_paths():
-    """캡컷 프로젝트들이 쓰는 파일 경로 (소문자, / 로 통일). 못 읽으면 None"""
+def keep_awake(on):
+    """긴 작업 중에 컴퓨터가 절전으로 들어가지 않게 (윈도우만)"""
+    if os.name != "nt": return
     try:
-        import capcut_fix
-        allp = set()
-        for r in capcut_fix.draft_roots():
-            for ps in capcut_fix.project_paths(r).values(): allp |= ps
-        return {q.replace("\\", "/").lower() for q in allp} if allp else None
-    except Exception: return None
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0))
+    except Exception: pass
 
 
-def recut(src, out, key):
-    """기록(key)대로 원본에서 클립 하나를 다시 자름 — 처음 자를 때와 같은 설정"""
-    parts = key.split("|"); span = parts[0]; vf = None
-    if len(parts) >= 3:
-        ow, oh = parts[1].split("x"); top = float(parts[2])
-        vf = (f"crop=iw:2*trunc(iw*{oh}/{ow}/2):0:min(ih-2*trunc(iw*{oh}/{ow}/2)\\,trunc(ih*{top}/1080)),scale={ow}:{oh}:flags=lanczos,setsar=1")
-    enc = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
-    tmp = out + ".작업중.mp4"
-    if span.startswith("P"):
-        pcs = [tuple(float(v) for v in x.rsplit("-", 1)) for x in span[1:].split(",")]
-        cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error"]
-        for x, y in pcs: cmd += ["-ss", f"{x:.3f}", "-t", f"{y - x:.3f}", "-i", src]
-        fc = "".join(f"[{k}:v:0]setpts=PTS-STARTPTS[v{k}];[{k}:a:0]asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.04,afade=t=out:st={max(0.0, y - x - 0.06):.3f}:d=0.06[a{k}];" for k, (x, y) in enumerate(pcs))
-        fc += "".join(f"[v{k}][a{k}]" for k in range(len(pcs))) + f"concat=n={len(pcs)}:v=1:a=1[vc][ac]"
-        if vf: fc += f";[vc]{vf}[vo]"
-        cmd += ["-filter_complex", fc, "-map", "[vo]" if vf else "[vc]", "-map", "[ac]"] + enc + [tmp]
-    else:
-        x, y = (float(v) for v in span.rsplit("-", 1))
-        cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-ss", f"{x:.3f}", "-t", f"{y - x:.3f}", "-i", src] + (["-vf", vf] if vf else []) + enc + [tmp]
-    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", **NOWIN)
-    if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) < 1000:
-        try: os.remove(tmp)
-        except OSError: pass
-        raise RuntimeError((r.stderr or "").strip()[-200:] or "ffmpeg 실패")
-    os.replace(tmp, out)
+def single_instance():
+    """이미 켜져 있으면 False. (업데이트 직후 다시 켜질 때는 앞의 것이 꺼질 때까지 잠깐 기다림)
+    확인이 안 되는 상황이면 그냥 켬 — 이것 때문에 프로그램이 안 켜지는 일은 없게"""
+    global _LOCK
+    tries = 40 if os.environ.get("ATOZ_UPDATED") else 1
+    if os.name == "nt":
+        try:
+            import ctypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CreateMutexW.restype = ctypes.c_void_p; k.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]; k.CloseHandle.argtypes = [ctypes.c_void_p]
+            for i in range(tries):
+                ctypes.set_last_error(0); h = k.CreateMutexW(None, 0, "AtozEditTool_SingleInstance"); err = ctypes.get_last_error()
+                if not h: return True
+                if err != 183: _LOCK = h; return True          # 183 = 이미 같은 이름이 있음 = 이미 켜져 있음
+                k.CloseHandle(h); time.sleep(0.2)
+            return False
+        except Exception: return True
+    import socket
+    for i in range(tries):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try: s.bind(("127.0.0.1", 47631)); s.listen(1); _LOCK = s; return True
+        except OSError: s.close(); time.sleep(0.2)
+    return False
 
 
-def _need_len(keys):
-    """기록에 적힌 시각 중 가장 뒤 (초) — 원본이 이보다 짧으면 다른 영상임"""
-    m = 0.0
-    for key in keys:
-        span = str(key).split("|")[0]
-        for x in (span[1:].split(",") if span.startswith("P") else [span]):
-            try: m = max(m, float(x.rsplit("-", 1)[1]))
-            except Exception: pass
-    return m
+WORKFLOW = """[작업 순서]
+
+1. 방송이 끝나면
+   · ① 영상 받기 → 라이트가 자동으로 만들어짐 → 클로드에게 보내기
+   · 클로드가 판마다 금액·큰 팟·금고·방 이동·미리보기 후보를 정리해 줌
+
+2. 캡컷에서 컷 편집
+   · 원본 통파일을 올리고 안 쓰는 부분을 지우면서 나가기
+   · 슬로우·확대까지 끝내기 (도장 찍히는 순간엔 확대·슬로우 풀어두기)
+
+3. 클로드에게 보낼 영상 내보내기
+   · 메인 트랙만 켜기 (자막·그림·효과음 트랙은 눈 끄기) · 게임 소리 켜기
+   · 2342×1080 · 30프레임
+   · ② 라이트 만들기 → 클로드에게 보내기
+   · 보낸 뒤에는 컷을 건드리지 않기 (건드렸으면 다시 보내기)
+
+4. 클로드가 준 파일 받기
+   · 굽기데이터_○○.json (다운로드 폴더에 그대로 두면 됨) · 말 자막 .srt
+
+5. ③ 굽기 → 캡컷에 올리기
+   · 구운 영상을 메인 트랙 바로 위 0초에 · 메인 트랙 소리 끄기
+   · 자막·그림 트랙 다시 켜기 · 말 자막(.srt) 넣기
+
+6. 최종 내보내기 → '올리기 전 검사' → 아래 대표님 기준 확인 → 보내기
 
 
-def find_source(d, keys=()):
-    """클립 폴더 d 의 원본 영상: 같은 편 폴더의 원본.mp4, 없으면 길이가 맞는 가장 큰 영상"""
-    ep = os.path.dirname(d); need = _need_len(keys)
-    def fits(q):
-        if not need: return True
-        dur = probe_dur(q)
-        return bool(dur) and dur >= need - 2
-    q = os.path.join(ep, "원본.mp4")
-    if os.path.isfile(q) and fits(q): return q
-    c = [os.path.join(ep, f) for f in os.listdir(ep) if f.lower().endswith((".mp4", ".mkv", ".webm")) and os.path.isfile(os.path.join(ep, f))]
-    for x in sorted(c, key=os.path.getsize, reverse=True):
-        if fits(x): return x
-    return None
-
-
-def empty_clips(d, rec, log):
-    """추출 클립 지우기 (기록은 남김 → 나중에 원본에서 똑같이 다시 만들 수 있음). 반환: 확보한 바이트"""
-    src = find_source(d, rec.values())
-    if not src: log(f"  건너뜀: 이 편의 원본 영상이 없어서 나중에 복구할 수 없어요 → 지우지 않음 ({os.path.basename(d)})"); return 0
-    try: emp = json.load(open(os.path.join(d, EMPTY_LOG), encoding="utf-8"))
-    except Exception: emp = {}
-    freed = 0; n = 0
-    for nm, key in rec.items():
-        q = os.path.join(d, nm + ".mp4")
-        if not os.path.isfile(q): continue
-        sz = os.path.getsize(q)
-        try: os.remove(q)
-        except OSError: log(f"  못 지움 (캡컷이 쓰는 중? 캡컷을 끄고 다시): {nm}"); continue
-        emp[nm] = key; freed += sz; n += 1
-        json.dump(emp, open(os.path.join(d, EMPTY_LOG), "w", encoding="utf-8"), ensure_ascii=False, indent=0)
-    log(f"  ✔ 비움: {os.path.basename(d)}  클립 {n}개, {freed / 1e9:.2f}GB")
-    return freed
-
-
-def restore_clips(d, log, status=lambda m: None):
-    """비운 클립을 원본에서 다시 만들기. 반환: (만든 개수, 실패 개수)"""
-    try: emp = json.load(open(os.path.join(d, EMPTY_LOG), encoding="utf-8"))
-    except Exception: emp = {}
-    src = find_source(d, emp.values())
-    if not src: raise RuntimeError("원본 영상이 없어요. ① 영상 받기로 같은 이름으로 다시 받은 뒤 복구를 누르세요.")
-    ok = fail = 0; names = list(emp.items())
-    for k, (nm, key) in enumerate(names, 1):
-        status(f"클립 복구 중 {k}/{len(names)}  {nm}")
-        try: recut(src, os.path.join(d, nm + ".mp4"), key); ok += 1; del emp[nm]
-        except Exception as ex: fail += 1; log(f"  실패: {nm}  {ex}")
-        json.dump(emp, open(os.path.join(d, EMPTY_LOG), "w", encoding="utf-8"), ensure_ascii=False, indent=0)
-    if not emp:
-        try: os.remove(os.path.join(d, EMPTY_LOG))
-        except OSError: pass
-    status(""); log(f"  ✔ 복구: {os.path.basename(d)}  클립 {ok}개" + (f", 실패 {fail}개" if fail else ""))
-    return ok, fail
+"""
 
 
 RULES = """[대표님 기준 — 내보내기 전에 확인]
@@ -397,7 +366,7 @@ def find_video(dur, extra_dirs=()):
 
 class App(tk.Tk):
     def __init__(self):
-        super().__init__(); self.title(f"아토즈 편집도구  v{VERSION}"); self.geometry("900x820"); self.minsize(780, 700)
+        super().__init__(); self.title(f"아토즈 편집도구  v{VERSION}"); self.geometry("900x860"); self.minsize(780, 720)
         self.s = load_set(); self.q = queue.Queue(); self.busy = False; self.plans = []
         for d in (SEND_DIR, PLAN_DIR): os.makedirs(d, exist_ok=True)
         pad = dict(padx=10, pady=5)
@@ -433,18 +402,24 @@ class App(tk.Tk):
         self.b_fx = ttk.Button(r, text="복구 실행", command=self.do_fix); self.b_fx.pack(side="left")
         ttk.Label(r, text="캡컷을 먼저 끄고 누르세요. 같은 이름 파일을 찾아 원래 자리에 넣어줘요.", foreground="gray").pack(side="left", padx=8)
         f5 = ttk.LabelFrame(self, text=" 도우미 "); f5.pack(fill="x", **pad)
-        r = ttk.Frame(f5); r.pack(fill="x", padx=8, pady=6)
-        ttk.Button(r, text="대표님 기준 체크리스트", command=self.show_rules).pack(side="left")
-        self.b_bu = ttk.Button(r, text="캡컷 프로젝트 백업", command=self.do_backup); self.b_bu.pack(side="left", padx=8)
-        ttk.Button(r, text="백업 폴더 열기", command=lambda: (os.makedirs(BACKUP_DIR, exist_ok=True), self.open_dir(BACKUP_DIR))).pack(side="left")
-        ttk.Button(r, text="용량 정리", command=self.show_archive).pack(side="left", padx=8)
+        r = ttk.Frame(f5); r.pack(fill="x", padx=8, pady=(6, 2))
+        ttk.Button(r, text="작업 순서 · 대표님 기준", command=self.show_rules).pack(side="left")
+        ttk.Button(r, text="올리기 전 검사", command=self.do_check).pack(side="left", padx=8)
+        ttk.Button(r, text="용량 진단", command=self.show_space).pack(side="left")
         ttk.Button(r, text="업데이트 확인", command=self.do_update).pack(side="right")
+        r = ttk.Frame(f5); r.pack(fill="x", padx=8, pady=(2, 6))
+        self.b_bu = ttk.Button(r, text="캡컷 프로젝트 백업", command=self.do_backup); self.b_bu.pack(side="left")
+        ttk.Button(r, text="백업에서 되살리기", command=self.show_restore).pack(side="left", padx=8)
+        ttk.Button(r, text="백업 폴더 열기", command=lambda: (os.makedirs(BACKUP_DIR, exist_ok=True), self.open_dir(BACKUP_DIR))).pack(side="left")
+        ttk.Button(r, text="기록 복사 (클로드에게 보낼 때)", command=self.copy_log).pack(side="right")
         try:
             ico = os.path.join(HERE, "atoz.ico")
             if os.name == "nt" and os.path.exists(ico): self.iconbitmap(ico)
         except Exception: pass
         # 기록
-        self.st = tk.StringVar(); ttk.Label(self, textvariable=self.st, anchor="w", relief="sunken").pack(fill="x", side="bottom")
+        bar = ttk.Frame(self, relief="sunken"); bar.pack(fill="x", side="bottom")
+        self.free_l = tk.Label(bar, text="", anchor="e"); self.free_l.pack(side="right", padx=6)
+        self.st = tk.StringVar(); ttk.Label(bar, textvariable=self.st, anchor="w").pack(side="left", fill="x", expand=True)
         fl = ttk.Frame(self); fl.pack(fill="both", expand=True, padx=10, pady=(4, 6))
         sb = ttk.Scrollbar(fl); sb.pack(side="right", fill="y")
         self.log_w = tk.Text(fl, height=14, yscrollcommand=sb.set, wrap="word"); self.log_w.pack(fill="both", expand=True); sb.config(command=self.log_w.yview)
@@ -455,6 +430,31 @@ class App(tk.Tk):
         if not shutil.which("ffmpeg"): self.log("⚠ ffmpeg 를 못 찾았어요. 설치 파일(INSTALL.bat)을 한 번 더 실행해 주세요.")
         self.log("준비 완료. 위에서 할 일을 고르세요.")
         threading.Thread(target=self.daily_backup, daemon=True).start()
+        self.tick_free()
+
+    def free_gb(self, path=None):
+        try: return shutil.disk_usage(path or desktop()).free / 1e9
+        except OSError: return 999.0
+
+    def tick_free(self):
+        g = self.free_gb()
+        try: self.free_l.config(text=f"남은 공간 {g:.1f}GB" + ("  ← 부족! '용량 진단'을 눌러보세요" if g < 10 else ""), fg="#c00000" if g < 10 else "#555555")
+        except Exception: pass
+        self.after(20000, self.tick_free)
+
+    def room_ok(self, need_gb, what, path=None):
+        """작업 전에 공간 확인. 모자라면 물어봄"""
+        g = self.free_gb(path)
+        if g >= need_gb: return True
+        return messagebox.askyesno("남은 공간 확인", f"{what}에는 {need_gb:.0f}GB 쯤 필요한데 지금 {g:.1f}GB 남았어요.\n중간에 멈출 수 있어요. ('용량 진단'으로 먼저 비우는 걸 추천)\n\n그래도 계속할까요?")
+
+    def copy_log(self):
+        txt = f"[아토즈 편집도구 v{VERSION}]\n" + self.log_w.get("1.0", "end").strip()
+        try:
+            ep = os.path.join(HERE, "오류.txt")
+            if os.path.exists(ep): txt += "\n\n[오류.txt 마지막 부분]\n" + open(ep, encoding="utf-8", errors="replace").read()[-2500:]
+        except Exception: pass
+        self.clipboard_clear(); self.clipboard_append(txt); self.log("기록을 복사했어요. 클로드 채팅창에 Ctrl+V 로 붙여넣으세요.")
 
     # ---------- 공통
     def log(self, m): self.q.put(("log", str(m)))
@@ -491,7 +491,7 @@ class App(tk.Tk):
                         if "\r" in line: line = line.split("\r")[-1]
                         if line.strip(): self.log(line)
                 def flush(s2): pass
-            sys.stdout = sys.stderr = W()
+            sys.stdout = sys.stderr = W(); t_job = time.time(); keep_awake(True)
             try: fn()
             except Exception as ex:
                 self.log("\n✘ 문제가 생겼어요: " + str(ex))
@@ -503,12 +503,26 @@ class App(tk.Tk):
                 try:
                     if sys.stdout.buf.strip(): self.log(sys.stdout.buf)
                 except Exception: pass
-                sys.stdout, sys.stderr = old; self.status("")
+                sys.stdout, sys.stderr = old; self.status(""); keep_awake(False)
+                long_job = time.time() - t_job > 45
                 def done():
                     self.busy = False
+                    if long_job: self.notify_done()
                     for b in (self.b_dl, self.b_li, self.b_bk, self.b_fx, self.b_bu): b.config(state="normal")
                 self.q.put(("call", done))
         threading.Thread(target=job, daemon=True).start()
+
+    def notify_done(self):
+        """오래 걸린 작업이 끝나면 소리 + 작업표시줄 깜빡임"""
+        try:
+            self.bell()
+            if os.name == "nt":
+                import ctypes, winsound
+                winsound.MessageBeep(0x40)
+                class FW(ctypes.Structure): _fields_ = [("cbSize", ctypes.c_uint), ("hwnd", ctypes.c_void_p), ("dwFlags", ctypes.c_uint), ("uCount", ctypes.c_uint), ("dwTimeout", ctypes.c_uint)]
+                hwnd = ctypes.windll.user32.GetParent(self.winfo_id()) or self.winfo_id()
+                fw = FW(ctypes.sizeof(FW), hwnd, 0x3 | 0xC, 5, 0); ctypes.windll.user32.FlashWindowEx(ctypes.byref(fw))
+        except Exception: pass
 
     # ---------- ① 받기
     def cookies(self):
@@ -541,6 +555,7 @@ class App(tk.Tk):
         if not name: messagebox.showinfo("안내", "이름을 적어주세요. (예: 1129_이윤열3화)"); return
         proj = os.path.join(desktop(), "포커프로젝트", name); out = os.path.join(proj, "원본.mp4")
         if os.path.exists(out) and not messagebox.askyesno("확인", f"이미 받은 영상이 있어요.\n{out}\n\n지우고 다시 받을까요?"): return
+        if not self.room_ok(12, "2시간짜리 방송 받기"): return
         self.s["auto_light"] = self.auto_light.get(); save_set(self.s); self.refresh_ck()
         def job():
             os.makedirs(proj, exist_ok=True)
@@ -612,6 +627,9 @@ class App(tk.Tk):
         if not src: return
         if src.lower().endswith("_light.mp4") and not messagebox.askyesno("확인", "이건 라이트(저화질) 파일 같아요.\n굽기는 캡컷에서 내보낸 원래 화질 영상으로 해야 해요.\n\n그래도 이 파일로 구울까요?"): return
         self.s["last_dir"] = os.path.dirname(src); save_set(self.s); mode = self.mode.get()
+        try: need = 1 + (os.path.getsize(src) / 1e9) * (2.0 if mode == "full" else 0.3)
+        except OSError: need = 3
+        if not self.room_ok(need, "굽기", os.path.dirname(src)): return
         def job():
             import bake
             self.log(f"굽기 시작: {os.path.basename(src)}  ←  {plan.get('name', '')}"); t = time.time()
@@ -629,6 +647,42 @@ class App(tk.Tk):
             self.q.put(("call", ui))
         self.run_job(job)
 
+    # ---------- 올리기 전 검사
+    def do_check(self):
+        src = filedialog.askopenfilename(title="검사할 영상 고르기 — 캡컷에서 마지막으로 내보낸 최종 영상", initialdir=self.s.get("last_dir") or desktop(), filetypes=[("영상", "*.mp4 *.mov"), ("전체", "*.*")])
+        if not src: return
+        self.s["last_dir"] = os.path.dirname(src); save_set(self.s)
+        def job():
+            import check
+            self.log(f"올리기 전 검사 시작: {os.path.basename(src)}  (영상 전체를 훑어요)"); t = time.time()
+            res = check.analyze(src, self.status); self.log(check.report(src, res)); self.log(f"  ({int(time.time() - t)}초 걸림)")
+        self.run_job(job)
+
+    # ---------- 백업에서 되살리기
+    def show_restore(self):
+        bl = backup_list()
+        if not bl: messagebox.showinfo("안내", "아직 백업이 없어요.\n('캡컷 프로젝트 백업'을 누르거나, 도구를 켤 때 하루 한 번 자동으로 만들어져요)"); return
+        w = tk.Toplevel(self); w.title("백업에서 되살리기 — 캡컷 프로젝트(컷·자막)를 예전 상태로"); w.geometry("640x420"); w.transient(self)
+        ttk.Label(w, text="잘못 지웠거나 망가진 프로젝트를 백업해 둔 시점으로 되돌려요.\n되살리기 직전의 지금 상태도 자동으로 백업되니, 마음에 안 들면 그걸로 다시 되살리면 돼요.\n(영상 파일이 아니라 컷·자막 정보만 되살려요)", foreground="gray", justify="left").pack(anchor="w", padx=12, pady=(10, 6))
+        r = ttk.Frame(w); r.pack(fill="x", padx=12, pady=4); ttk.Label(r, text="언제 백업", width=10).pack(side="left")
+        cb1 = ttk.Combobox(r, state="readonly", values=[f"{when}   (프로젝트 {len(names)}개)" for zp, when, names in bl]); cb1.pack(side="left", fill="x", expand=True); cb1.current(0)
+        r = ttk.Frame(w); r.pack(fill="x", padx=12, pady=4); ttk.Label(r, text="프로젝트", width=10).pack(side="left")
+        cb2 = ttk.Combobox(r, state="readonly"); cb2.pack(side="left", fill="x", expand=True)
+        def pick(*_):
+            cb2["values"] = bl[cb1.current()][2]
+            if bl[cb1.current()][2]: cb2.current(0)
+            else: cb2.set("")
+        cb1.bind("<<ComboboxSelected>>", pick); pick()
+        def go():
+            zp, when, names = bl[cb1.current()]; proj = cb2.get()
+            if not proj: return
+            import space
+            if space.capcut_running(): messagebox.showinfo("안내", "캡컷이 켜져 있어요. 캡컷을 완전히 끄고 다시 눌러주세요.", parent=w); return
+            if not messagebox.askyesno("확인", f"'{proj}' 프로젝트를 {when} 백업 상태로 되돌려요.\n(지금 상태는 먼저 백업해 둬요)\n\n캡컷은 껐나요? 계속할까요?", parent=w): return
+            w.destroy(); self.run_job(lambda: restore_capcut(zp, proj, self.log))
+        ttk.Button(w, text="되살리기", command=go).pack(side="left", padx=12, pady=12); ttk.Button(w, text="닫기", command=w.destroy).pack(side="right", padx=12, pady=12)
+        self._restore_ui = (w, cb1, cb2, go)
+
     # ---------- ④ 복구
     def do_fix(self):
         if not messagebox.askokcancel("확인", "캡컷을 완전히 껐나요?\n(켜져 있으면 끄고 '확인'을 누르세요)"): return
@@ -640,106 +694,193 @@ class App(tk.Tk):
 
     # ---------- 도우미
     def show_rules(self):
-        w = tk.Toplevel(self); w.title("대표님 기준 체크리스트"); w.geometry("560x560")
-        t = tk.Text(w, wrap="word", padx=12, pady=10); t.pack(fill="both", expand=True); t.insert("1.0", RULES); t.config(state="disabled")
+        w = tk.Toplevel(self); w.title("작업 순서 · 대표님 기준"); w.geometry("620x760")
+        sb = ttk.Scrollbar(w); sb.pack(side="right", fill="y")
+        t = tk.Text(w, wrap="word", padx=12, pady=10, yscrollcommand=sb.set); t.pack(fill="both", expand=True); sb.config(command=t.yview)
+        t.insert("1.0", WORKFLOW + RULES); t.config(state="disabled")
 
-    def show_archive(self):
-        root = os.path.join(desktop(), "포커프로젝트")
-        if not os.path.isdir(root): messagebox.showinfo("안내", "바탕화면에 '포커프로젝트' 폴더가 없어요."); return
-        w = tk.Toplevel(self); w.title("용량 정리 — 화질 그대로, 언제든 되돌리기"); w.geometry("860x640"); w.transient(self)
-        info = tk.StringVar(value="용량 계산 중..."); ttk.Label(w, textvariable=info, foreground="gray").pack(anchor="w", padx=12, pady=(10, 2))
-        f1 = ttk.LabelFrame(w, text=" 1. 추출 클립 비우기 — 원본에서 잘라낸 사본이라, 지워도 '복구'를 누르면 똑같이 다시 만들어져요 "); f1.pack(fill="both", expand=True, padx=12, pady=6)
-        box1 = ttk.Frame(f1); box1.pack(fill="both", expand=True, padx=8, pady=4)
-        f2 = ttk.LabelFrame(w, text=" 2. 편 통째로 다른 드라이브에 보관 — 파일을 그대로 옮겨요 (외장하드·USB·D드라이브). '되돌려 놓기'로 원래 자리에 "); f2.pack(fill="both", expand=True, padx=12, pady=6)
-        box2 = ttk.Frame(f2); box2.pack(fill="both", expand=True, padx=8, pady=4)
-        rows1 = []; rows2 = []
-        def fill(clips, eps, used):
-            moved = self.s.get("moved", {})
-            for ep, d, rec, size, n_emp, n_have in clips:
-                v = tk.BooleanVar(value=False); rel = f"{ep} / {os.path.basename(d)}"
-                key = d.replace("\\", "/").lower()
-                use = "" if used is None else ("  ·  캡컷이 쓰는 중 (비우면 빨갛게 뜨고, 복구하면 돌아옴)" if any(q.startswith(key + "/") for q in used) else "  ·  캡컷에서 안 씀 (비워도 영향 없음)")
-                txt = f"{rel}    클립 {n_have}개 {size / 1e9:.2f}GB{use}" if n_have else f"{rel}    비워둠 (클립 {n_emp}개 복구 가능)"
-                ttk.Checkbutton(box1, text=txt, variable=v).pack(anchor="w", pady=1); rows1.append((d, rec, v, n_have, n_emp))
-            if not clips: ttk.Label(box1, text="추출 클립 폴더가 없어요.", foreground="gray").pack(anchor="w")
+    def show_space(self):
+        import space
+        env = space.Env(tool=HERE); gb = space.gb
+        w = tk.Toplevel(self); w.title("용량 진단 — 화질은 안 건드려요"); w.geometry("960x820"); w.transient(self)
+        head = tk.StringVar(value="살펴보는 중... (큰 파일이 많으면 1~2분 걸려요)")
+        tk.Label(w, textvariable=head, font=("", 12, "bold"), anchor="w").pack(fill="x", padx=12, pady=(10, 0))
+        ttk.Label(w, text="영상은 화질을 낮추지 않으면 더 안 줄어들어요. 그래서 ① 없어도 되는 것 지우기  ② 다시 만들 수 있는 것 비우기  ③ 다른 드라이브로 옮기기, 이 세 가지만 해요.", foreground="gray", wraplength=920, justify="left").pack(anchor="w", padx=12, pady=(0, 6))
+        bot = ttk.Frame(w); bot.pack(fill="x", side="bottom", padx=12, pady=8)
+        outer = ttk.Frame(w); outer.pack(fill="both", expand=True, padx=6)
+        cv = tk.Canvas(outer, highlightthickness=0); vsb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview); cv.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y"); cv.pack(side="left", fill="both", expand=True)
+        body = ttk.Frame(cv); win = cv.create_window((0, 0), window=body, anchor="nw")
+        body.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all"))); cv.bind("<Configure>", lambda e: cv.itemconfigure(win, width=e.width))
+        def wheel(e):
+            try: cv.yview_scroll(-1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else 1, "units")
+            except Exception: pass
+        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"): w.bind(ev, wheel)
+        fA = ttk.LabelFrame(body, text=" ① 없어도 되는 것 — 지워도 잃는 게 없어요 "); fA.pack(fill="x", padx=6, pady=6)
+        fB = ttk.LabelFrame(body, text=" ② 추출 클립 — 원본에서 잘라낸 사본이라, 비워도 '복구'를 누르면 똑같이 다시 만들어져요 "); fB.pack(fill="x", padx=6, pady=6)
+        fC = ttk.LabelFrame(body, text=" ③ 편 통째로 다른 드라이브에 보관 — 파일을 그대로 옮겨요 (외장하드·USB). '되돌려 놓기'로 원래 자리에 "); fC.pack(fill="x", padx=6, pady=6)
+        rowsA, rowsB, rowsC = [], [], []; totA = tk.StringVar(value="")
+        ui = dict(w=w, rowsA=rowsA, rowsB=rowsB, rowsC=rowsC, ready=False); self._space_ui = ui
+        def refresh_tot(*_): totA.set("체크한 것 합계  " + gb(sum(it["size"] for it, v in rowsA if v.get())))
+        def fill(items, clips, eps, moved, rb, refs_ok):
+            try: du = shutil.disk_usage(env.desk); head.set(f"남은 공간 {du.free / 1e9:.1f}GB   (전체 {du.total / 1e9:.0f}GB 중 {du.used / 1e9:.0f}GB 사용)")
+            except OSError: head.set("용량 진단")
+            for it in items:
+                v = tk.BooleanVar(value=it["default"]); fr = ttk.Frame(fA); fr.pack(fill="x", padx=8, pady=2)
+                ttk.Checkbutton(fr, text=f"{it['title']}    {gb(it['size'])}", variable=v, command=refresh_tot).pack(anchor="w")
+                ttk.Label(fr, text="      " + it["note"] + ("" if it["default"] else "   ※ 기본은 꺼둠"), foreground="gray").pack(anchor="w")
+                rowsA.append((it, v))
+            if not items: ttk.Label(fA, text="지금은 지울 게 없어요.", foreground="gray").pack(anchor="w", padx=8, pady=4)
+            if not refs_ok: ttk.Label(fA, text="※ 캡컷 프로젝트를 못 찾았거나 다 읽지 못해서 '같은 파일 사본 정리'는 하지 않았어요 (캡컷이 쓰는 파일을 지울까 봐).", foreground="#a05000").pack(anchor="w", padx=8)
+            b = ttk.Frame(fA); b.pack(fill="x", padx=8, pady=6)
+            ui["b_clean"] = ttk.Button(b, text="체크한 것 정리", command=do_clean); ui["b_clean"].pack(side="left"); ttk.Label(b, textvariable=totA).pack(side="left", padx=10)
+            if rb > 100_000_000: ui["b_rb"] = ttk.Button(b, text=f"윈도우 휴지통 비우기 ({gb(rb)})", command=do_recycle); ui["b_rb"].pack(side="right")
+            refresh_tot()
+            for c in clips:
+                v = tk.BooleanVar(value=False); rel = f"{c['ep']} / {os.path.basename(c['d'])}"
+                use = "" if c["used"] is None else ("  ·  캡컷이 쓰는 중 (비우면 빨갛게 뜨고, 복구하면 돌아옴)" if c["used"] else "  ·  캡컷에서 안 씀")
+                parts = []
+                if c["have"]: parts.append(f"클립 {c['have']}개 {gb(c['size'])}{use}")
+                if c["gone"]: parts.append(f"비워둠 {c['gone']}개 (복구 가능)")
+                if not c["src"]: parts.append("원본이 없어서 비우기·복구 불가")
+                ttk.Checkbutton(fB, text=f"{rel}    " + "  /  ".join(parts or ["클립 없음"]), variable=v).pack(anchor="w", padx=8, pady=1); rowsB.append((c, v))
+            if not clips: ttk.Label(fB, text="추출 클립 폴더가 없어요.", foreground="gray").pack(anchor="w", padx=8, pady=4)
+            else:
+                ttk.Label(fB, text="      비울 때 클립마다 '지금 원본으로 똑같이 다시 나오는지' 장면을 대조해서, 확인된 것만 지워요. 복구는 클립 수만큼 시간이 걸려요.", foreground="gray").pack(anchor="w", padx=8)
+                b = ttk.Frame(fB); b.pack(fill="x", padx=8, pady=6)
+                ui["b_empty"] = ttk.Button(b, text="체크한 것 비우기", command=do_empty); ui["b_empty"].pack(side="left"); ui["b_restore"] = ttk.Button(b, text="체크한 것 복구", command=do_restore); ui["b_restore"].pack(side="left", padx=8)
             for name, size in eps:
-                v = tk.BooleanVar(value=False)
-                ttk.Checkbutton(box2, text=f"{name}    {size / 1e9:.2f}GB", variable=v).pack(anchor="w", pady=1); rows2.append((name, v, None))
+                if name in moved and not size: continue
+                v = tk.BooleanVar(value=False); ttk.Checkbutton(fC, text=f"{name}    {gb(size)}" + ("   (일부는 보관 드라이브에 있음 — 옮기기를 다시 누르면 이어서 해요)" if name in moved else ""), variable=v).pack(anchor="w", padx=8, pady=1); rowsC.append((name, v, None))
             for name, dst in moved.items():
                 v = tk.BooleanVar(value=False); here = os.path.isdir(dst)
-                ttk.Checkbutton(box2, text=f"{name}    보관 중 → {dst}" + ("" if here else "   (지금 그 드라이브가 안 보여요)"), variable=v).pack(anchor="w", pady=1); rows2.append((name, v, dst))
-            info.set(f"남은 디스크 공간 {shutil.disk_usage(root).free / 1e9:.1f}GB   ·   영상은 화질을 낮추지 않고는 더 못 줄여서, '다시 만들 수 있는 것 지우기'와 '옮기기'만 넣었어요.")
+                ttk.Checkbutton(fC, text=f"{name}    보관 중 → {dst}" + ("" if here else "   (지금 그 드라이브가 안 보여요)"), variable=v).pack(anchor="w", padx=8, pady=1); rowsC.append((name, v, dst))
+            if not eps and not moved: ttk.Label(fC, text="바탕화면\\포커프로젝트 폴더에 편이 없어요.", foreground="gray").pack(anchor="w", padx=8, pady=4)
+            else:
+                b = ttk.Frame(fC); b.pack(fill="x", padx=8, pady=6)
+                ui["b_out"] = ttk.Button(b, text="체크한 편 옮기기", command=do_move); ui["b_out"].pack(side="left"); ui["b_back"] = ttk.Button(b, text="체크한 편 되돌려 놓기", command=do_back); ui["b_back"].pack(side="left", padx=8)
+            ui["ready"] = True
         def scan():
-            clips = []
-            for ep, d, rec in clip_folders(root):
-                have = [nm for nm in rec if os.path.isfile(os.path.join(d, nm + ".mp4"))]
-                try: emp = json.load(open(os.path.join(d, EMPTY_LOG), encoding="utf-8"))
-                except Exception: emp = {}
-                clips.append((ep, d, rec, sum(os.path.getsize(os.path.join(d, nm + ".mp4")) for nm in have), len(emp), len(have)))
-            eps = [(n, folder_size(os.path.join(root, n))) for n in sorted(os.listdir(root)) if os.path.isdir(os.path.join(root, n))]
-            used = capcut_used_paths()
-            self.q.put(("call", lambda: fill(clips, eps, used) if w.winfo_exists() else None))
+            try:
+                items, refs = space.scan_safe(env, self.status); clips = []
+                for ep, d, rec in space.clip_folders(env.proj):
+                    have, gone, size = space.clip_state(d, rec)
+                    clips.append(dict(ep=ep, d=d, rec=rec, have=len(have), gone=len(gone), size=size, src=bool(space.find_source(d, rec.values())), used=space.dir_used(d, refs) if refs.complete else None))
+                moved = space.moved_clean(env, self.s.setdefault("moved", {}))
+                eps = [(n, space.tree_size(os.path.join(env.proj, n))) for n in sorted(os.listdir(env.proj)) if os.path.isdir(os.path.join(env.proj, n))] if os.path.isdir(env.proj) else []
+                rb = space.recycle_size(); ok = refs.complete
+            except Exception as ex:
+                self.status(""); self.q.put(("call", lambda: head.set(f"살펴보다 멈췄어요: {ex}") if w.winfo_exists() else None)); return
+            self.status(""); self.q.put(("call", lambda: fill(items, clips, eps, moved, rb, ok) if w.winfo_exists() else None))
         threading.Thread(target=scan, daemon=True).start()
-        def do_empty():
-            pick = [(d, rec) for d, rec, v, nh, ne in rows1 if v.get() and nh]
-            if not pick: messagebox.showinfo("안내", "비울 클립 폴더를 체크해 주세요.", parent=w); return
-            if not messagebox.askyesno("확인", "체크한 폴더의 추출 클립을 지워요.\n(원본 영상은 그대로 두고, '복구'를 누르면 똑같이 다시 만들어져요)\n\n캡컷은 껐나요? 계속할까요?", parent=w): return
+        def left(): self.log(f"   남은 공간 {self.free_gb():.1f}GB"); self.q.put(("call", self.tick_free_once))
+        def do_clean():
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            pick = [it for it, v in rowsA if v.get()]
+            if not pick: messagebox.showinfo("안내", "정리할 항목을 체크해 주세요.", parent=w); return
+            cc = any(it["kind"] in ("capcut_cache", "capcut_old") for it in pick)
+            if cc and space.capcut_running(): messagebox.showinfo("안내", "캡컷이 켜져 있어요.\n캡컷을 완전히 끄고 다시 눌러주세요. (캡컷 관련 항목 때문에)", parent=w); return
+            msg = "아래 항목을 지워요:\n\n" + "\n".join(f" · {it['title']}  {gb(it['size'])}" for it in pick)
+            if any(it["kind"] == "capcut_old" for it in pick): msg += "\n\n※ '캡컷 예전 버전'은 인터넷 사례로는 문제가 없었지만 이 PC에서 직접 시험해 본 항목은 아니에요. 혹시 캡컷이 안 켜지면 캡컷을 다시 설치하면 되고, 프로젝트는 그대로 남아요."
+            if not messagebox.askyesno("확인", msg + "\n\n계속할까요?", parent=w): return
             w.destroy()
             def job():
-                tot = sum(empty_clips(d, rec, self.log) for d, rec in pick)
-                self.log(f"✔ 용량 정리 끝: {tot / 1e9:.2f}GB 확보  ·  남은 공간 {shutil.disk_usage(root).free / 1e9:.1f}GB")
+                self.log("용량 정리 시작"); freed = space.apply_safe(env, pick, self.log, self.status); self.log(f"✔ 정리 끝: {gb(freed)} 확보"); left()
+            self.run_job(job)
+        def do_recycle():
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            if not messagebox.askyesno("확인", "윈도우 휴지통을 비워요.\n휴지통에 있던 건 다시 못 꺼내요. 계속할까요?", parent=w): return
+            w.destroy()
+            def job():
+                self.log("휴지통을 비웠어요." if space.recycle_empty() else "휴지통 비우기 실패 — 바탕화면 휴지통을 오른쪽 클릭해서 직접 비워주세요."); left()
+            self.run_job(job)
+        def do_empty():
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            pick = [c for c, v in rowsB if v.get() and c["have"] and c["src"]]
+            if not pick: messagebox.showinfo("안내", "비울 클립 폴더를 체크해 주세요.\n(원본이 없는 편은 나중에 복구할 수 없어서 비울 수 없어요)", parent=w); return
+            if not messagebox.askyesno("확인", "체크한 폴더의 추출 클립을 지워요.\n· 원본 영상은 그대로 둬요\n· '복구'를 누르면 똑같이 다시 만들어져요\n· 지금 원본으로 똑같이 안 나오는 클립은 자동으로 남겨둬요\n\n캡컷은 껐나요? 계속할까요?", parent=w): return
+            w.destroy()
+            def job():
+                tot = 0
+                for c in pick: self.log(f"비우는 중: {os.path.basename(c['d'])}"); tot += space.empty_clips(c["d"], c["rec"], self.log, self.status)
+                self.log(f"✔ 클립 비우기 끝: {gb(tot)} 확보"); left()
             self.run_job(job)
         def do_restore():
-            pick = [d for d, rec, v, nh, ne in rows1 if v.get() and ne]
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            pick = [c for c, v in rowsB if v.get() and c["gone"]]
             if not pick: messagebox.showinfo("안내", "복구할(비워둔) 클립 폴더를 체크해 주세요.", parent=w); return
             w.destroy()
             def job():
-                t = time.time()
-                for d in pick: self.log(f"복구 시작: {os.path.basename(d)}"); restore_clips(d, self.log, self.status)
-                self.log(f"✔ 복구 끝 ({int((time.time() - t) // 60)}분 걸림). 캡컷을 껐다 켜면 빨간색이 풀려요.")
+                t = time.time(); bad = 0
+                for c in pick:
+                    self.log(f"복구 시작: {os.path.basename(c['d'])}")
+                    try: bad += space.restore_clips(c["d"], self.log, self.status)[1]
+                    except RuntimeError as ex: self.log(f"  ✘ {ex}"); bad += 1
+                self.log(f"✔ 복구 끝 ({int((time.time() - t) // 60)}분 걸림). 캡컷을 껐다 켜면 빨간색이 풀려요." if not bad else "△ 복구를 다 못 했어요. 위에 적힌 이유를 확인하세요. (다시 누르면 못 한 것만 다시 해요)"); left()
             self.run_job(job)
         def do_move():
-            pick = [n for n, v, dst in rows2 if v.get() and dst is None]
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            pick = [n for n, v, dst in rowsC if v.get() and dst is None]
             if not pick: messagebox.showinfo("안내", "옮길 편을 체크해 주세요.", parent=w); return
-            base = filedialog.askdirectory(title="보관할 곳 고르기 (외장하드·USB·다른 드라이브의 폴더)", parent=w)
+            base = filedialog.askdirectory(title="보관할 곳 고르기 (외장하드·USB·다른 드라이브)", parent=w)
             if not base: return
-            if os.path.splitdrive(os.path.abspath(base))[0].lower() == os.path.splitdrive(os.path.abspath(root))[0].lower() and os.name == "nt":
+            if os.name == "nt" and os.path.splitdrive(os.path.abspath(base))[0].lower() == os.path.splitdrive(os.path.abspath(env.proj))[0].lower():
                 messagebox.showinfo("안내", "같은 드라이브로 옮기면 공간이 안 늘어요.\n다른 드라이브(외장하드·USB)를 골라주세요.", parent=w); return
             w.destroy()
             def job():
+                moved = self.s.setdefault("moved", {})
+                bad = 0
                 for n in pick:
-                    src = os.path.join(root, n); dst = os.path.join(base, "포커프로젝트_보관", n); sz = folder_size(src)
-                    if os.path.exists(dst): self.log(f"  건너뜀: 그 자리에 이미 같은 이름이 있어요 ({dst})"); continue
-                    if shutil.disk_usage(base).free < sz + 200_000_000: self.log(f"  건너뜀: 보관할 곳에 공간이 부족해요 ({n}, {sz / 1e9:.1f}GB 필요)"); continue
-                    self.status(f"옮기는 중: {n} ({sz / 1e9:.1f}GB)"); os.makedirs(os.path.dirname(dst), exist_ok=True)
-                    shutil.copytree(src, dst)
-                    if folder_size(dst) != sz: shutil.rmtree(dst, ignore_errors=True); self.log(f"  실패: 복사가 덜 됐어요 → 원래 자리 그대로 둠 ({n})"); continue
-                    shutil.rmtree(src); self.s.setdefault("moved", {})[n] = dst; save_set(self.s)
-                    self.log(f"  ✔ 옮김: {n}  {sz / 1e9:.2f}GB → {dst}")
-                self.log(f"✔ 끝  ·  남은 공간 {shutil.disk_usage(root).free / 1e9:.1f}GB  (옮긴 편은 '되돌려 놓기' 전까지 캡컷에서 빨갛게 떠요)")
+                    self.log(f"옮기는 중: {n}")
+                    try: space.move_out(env, n, base, moved, self.log, self.status)
+                    except (RuntimeError, OSError) as ex: self.log(f"  ✘ {ex}"); bad += 1
+                    save_set(self.s)
+                self.log("✔ 옮기기 끝. (옮긴 편은 '되돌려 놓기' 전까지 캡컷에서 빨갛게 떠요)" if not bad else "△ 다 못 옮겼어요. 위에 적힌 이유를 확인하세요. (원래 자리 파일은 그대로 있고, 다시 누르면 이어서 해요)"); left()
             self.run_job(job)
         def do_back():
-            pick = [(n, dst) for n, v, dst in rows2 if v.get() and dst]
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            pick = [n for n, v, dst in rowsC if v.get() and dst]
             if not pick: messagebox.showinfo("안내", "되돌릴(보관 중인) 편을 체크해 주세요.", parent=w); return
             w.destroy()
             def job():
-                for n, dst in pick:
-                    src = os.path.join(root, n)
-                    if not os.path.isdir(dst): self.log(f"  건너뜀: 보관한 드라이브가 안 보여요. 연결하고 다시 ({dst})"); continue
-                    if os.path.exists(src): self.log(f"  건너뜀: 원래 자리에 같은 이름 폴더가 이미 있어요 ({n})"); continue
-                    sz = folder_size(dst)
-                    if shutil.disk_usage(root).free < sz + 200_000_000: self.log(f"  건너뜀: 이 컴퓨터에 공간이 부족해요 ({n}, {sz / 1e9:.1f}GB 필요)"); continue
-                    self.status(f"되돌리는 중: {n} ({sz / 1e9:.1f}GB)"); shutil.copytree(dst, src)
-                    if folder_size(src) != sz: shutil.rmtree(src, ignore_errors=True); self.log(f"  실패: 복사가 덜 됐어요 → 보관본 그대로 둠 ({n})"); continue
-                    shutil.rmtree(dst); self.s.get("moved", {}).pop(n, None); save_set(self.s)
-                    self.log(f"  ✔ 되돌림: {n}  {sz / 1e9:.2f}GB")
-                self.log("✔ 끝. 캡컷을 껐다 켜면 그대로 열려요.")
+                moved = self.s.setdefault("moved", {})
+                bad = 0
+                for n in pick:
+                    self.log(f"되돌리는 중: {n}")
+                    try:
+                        space.move_back(env, n, moved, self.log, self.status)
+                        if n in moved: bad += 1
+                    except (RuntimeError, OSError) as ex: self.log(f"  ✘ {ex}"); bad += 1
+                    save_set(self.s)
+                self.log("✔ 되돌리기 끝. 캡컷을 껐다 켜면 그대로 열려요." if not bad else "△ 다 못 되돌렸어요. 위에 적힌 이유를 확인하세요. (보관한 파일은 그대로 있어요)"); left()
             self.run_job(job)
-        b1 = ttk.Frame(f1); b1.pack(fill="x", padx=8, pady=(0, 6))
-        ttk.Button(b1, text="체크한 것 비우기", command=do_empty).pack(side="left"); ttk.Button(b1, text="체크한 것 복구", command=do_restore).pack(side="left", padx=8)
-        b2 = ttk.Frame(f2); b2.pack(fill="x", padx=8, pady=(0, 6))
-        ttk.Button(b2, text="체크한 편 옮기기", command=do_move).pack(side="left"); ttk.Button(b2, text="체크한 편 되돌려 놓기", command=do_back).pack(side="left", padx=8)
-        ttk.Button(w, text="닫기", command=w.destroy).pack(side="right", padx=12, pady=8)
+        def do_overview():
+            if self.busy: messagebox.showinfo("안내", "지금 다른 작업이 돌아가는 중이에요. 끝나고 눌러주세요.", parent=w); return
+            root = os.environ.get("ATOZ_OVERVIEW_ROOT") or ((os.path.splitdrive(os.path.abspath(env.home))[0] + os.sep) if os.name == "nt" else env.home)
+            w.destroy()
+            def job():
+                self.log(f"어디가 용량을 먹는지 살펴보는 중: {root}  (몇 분 걸릴 수 있어요. 아무것도 지우지 않아요)")
+                td, tf, total = space.overview(root, self.status); refs = space.capcut_refs(env)
+                txt = space.overview_text(root, td, tf, total, refs); self.q.put(("call", lambda: self.show_text("용량 살펴보기 결과", txt, "이 내용을 복사해서 클로드에게 붙여넣으면, 뭘 지워도 되는지 같이 봐줘요.")))
+                self.log("✔ 살펴보기 끝 — 결과 창을 확인하세요.")
+            self.run_job(job)
+        ui.update(do_clean=do_clean, do_empty=do_empty, do_restore=do_restore, do_move=do_move, do_back=do_back, do_overview=do_overview)
+        ttk.Button(bot, text="어디가 용량을 먹는지 전체 살펴보기 (보기만)", command=do_overview).pack(side="left")
+        ttk.Button(bot, text="닫기", command=w.destroy).pack(side="right")
+
+    def tick_free_once(self):
+        g = self.free_gb()
+        try: self.free_l.config(text=f"남은 공간 {g:.1f}GB" + ("  ← 부족! '용량 진단'을 눌러보세요" if g < 10 else ""), fg="#c00000" if g < 10 else "#555555")
+        except Exception: pass
+
+    def show_text(self, title, txt, hint=""):
+        w = tk.Toplevel(self); w.title(title); w.geometry("900x640")
+        b = ttk.Frame(w); b.pack(fill="x", side="bottom", padx=10, pady=8)
+        def cp(): self.clipboard_clear(); self.clipboard_append(txt); btn.config(text="복사됨 ✔")
+        btn = ttk.Button(b, text="전체 복사", command=cp); btn.pack(side="left"); ttk.Label(b, text=hint, foreground="gray").pack(side="left", padx=10); ttk.Button(b, text="닫기", command=w.destroy).pack(side="right")
+        sb = ttk.Scrollbar(w); sb.pack(side="right", fill="y")
+        t = tk.Text(w, wrap="none", padx=10, pady=8, yscrollcommand=sb.set); t.pack(fill="both", expand=True); sb.config(command=t.yview); t.insert("1.0", txt); t.config(state="disabled")
+        self._text_ui = (w, txt)
 
     def do_backup(self):
         self.run_job(lambda: backup_capcut(self.log))
@@ -762,10 +903,18 @@ class App(tk.Tk):
 
 def relaunch(msg=""):
     env = dict(os.environ); env["ATOZ_UPDATED"] = msg or "업데이트됐어요."
+    try:
+        if os.name == "nt":
+            import ctypes
+            k = ctypes.WinDLL("kernel32"); k.CloseHandle.argtypes = [ctypes.c_void_p]; k.CloseHandle(_LOCK)
+        else: _LOCK.close()
+    except Exception: pass
     subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=HERE, env=env); os._exit(0)
 
 
 def main():
+    if not single_instance():
+        r = tk.Tk(); r.withdraw(); messagebox.showinfo("아토즈 편집도구", "이미 켜져 있어요.\n작업표시줄에서 '아토즈 편집도구' 창을 찾아보세요."); return
     if not os.environ.get("ATOZ_UPDATED") and not os.environ.get("ATOZ_NO_UPDATE"):
         try:
             ch, msg = self_update()
