@@ -1,11 +1,11 @@
 {
- "version": "3.2",
- "notes": "v3.2: 투명 영상의 먼지가 캡컷에서 허옇게 크게 뜨던 문제 고침 (1분 샘플을 다시 구워서 확인하세요)",
+ "version": "3.3",
+ "notes": "v3.3: 투명 영상 먼지를 작고 옅게, 검게 나오던 것 되돌림, 쿵 소리를 캡컷이 확실히 읽는 형식으로 바꿈. 굽기 기본을 '투명 전체'로",
  "files": {
-  "atoz_tool.py": "19f1478044f126ef1474cd40b01652b4645e622c78b5658a710b79014e7f0425",
-  "bake.py": "45e8dac22cd8f857222019ca04d4b9ed51d80d2921486332874e24856f0defe4",
+  "atoz_tool.py": "3bf3c66d802ba10af9e194805c20932993577561997670b81155027c7aaa7b5f",
+  "bake.py": "dfdeb44c880d3de6fbfc5d426849e49f754f00f19e9032841e4f8a77f91173fb",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
-  "pe_core.py": "f2e43c8622f8f351e3471c4e94363df72cfc3e955049e9820a49a153a86b0368",
+  "pe_core.py": "f560dbf4f431bd4474406fb827be5910e7a83ef217b075acc164dd86a998422b",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",
   "pe_brush38.py": "e784b1a63f6555153c1cf09ab85781c77da47a1f2822872fa0d83ea81e47454b",
   "space.py": "d9c27783b755c63599f4fa4b54d972f21dbf8a2a29bc0f928543b4e8f6e9e8ec",

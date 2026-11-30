@@ -6,7 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "3.2"
+VERSION = "3.3"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
@@ -392,8 +392,8 @@ class App(tk.Tk):
         ttk.Label(r, text="굽기 데이터", width=10).pack(side="left"); self.plan_cb = ttk.Combobox(r, state="readonly"); self.plan_cb.pack(side="left", fill="x", expand=True)
         ttk.Button(r, text="새로고침", command=self.refresh_plans).pack(side="left", padx=6)
         r = ttk.Frame(f3); r.pack(fill="x", padx=8, pady=4)
-        self.mode = tk.StringVar(value="clear_sample")
-        for txt, v in (("투명 1분 샘플", "clear_sample"), ("투명 전체", "clear"), ("통째로 굽기(예전 방식)", "full"), ("통째 1분 샘플", "sample")): ttk.Radiobutton(r, text=txt, variable=self.mode, value=v).pack(side="left", padx=(0, 10))
+        self.mode = tk.StringVar(value="clear")
+        for txt, v in (("투명 전체", "clear"), ("투명 1분 샘플", "clear_sample"), ("통째로 굽기(예전 방식)", "full"), ("통째 1분 샘플", "sample")): ttk.Radiobutton(r, text=txt, variable=self.mode, value=v).pack(side="left", padx=(0, 10))
         self.b_bk = ttk.Button(r, text="굽기", command=self.do_bake); self.b_bk.pack(side="right")
         ttk.Label(f3, text="굽기 데이터(다운로드 폴더)와 내보낸 영상을 알아서 찾아요.  투명 = 도장·현재 금액·전환만 든 영상 (캡컷 맨 위 트랙에 얹고, 필요 없는 곳은 잘라냄)", foreground="gray").pack(anchor="w", padx=8, pady=(0, 4))
         # ④ 복구

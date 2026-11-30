@@ -671,12 +671,12 @@ def _make_stamp_old(amount_man, out_path, style="band_gpt_fill", main_text="", r
 
 
 # ---------------- 도장 애니메이션 MOV (투명 배경) ----------------
-def _stamp_anim_frames(st, W, H, cx, cy, hold=4.0, fps=30, dust=0.4, fade=0.2):
+def _stamp_anim_frames(st, W, H, cx, cy, hold=4.0, fps=30, dust=0.4, fade=0.2, dust_big=None):
     """도장 애니 (1.1 다이내믹): 1.7배에서 쾅 → 눌렸다 튕김(0.93→1.04→1.0) + 살짝 기울었다 바로 섬 → 충격파 링 + 먼지 구름 → 유지 → 페이드.
     (W,H) 화면에 (cx,cy) 중심으로 RGBA 프레임 bytes를 차례로 냄. 유지 구간은 같은 프레임을 재사용."""
     from PIL import Image, ImageFilter, ImageDraw
     import random, math
-    sw, sh = st.size; big = max(sw, sh)
+    sw, sh = st.size; big = max(sw, sh); bd = dust_big or big          # bd: 먼지 크기의 기준 길이 (안 주면 도장 크기)
     n_drop, n_hit, n_hold, n_fade = int(0.27 * fps), int(0.6 * fps), int(hold * fps), int(fade * fps)
     total = n_drop + n_hold + n_fade
     rnd = random.Random(7)
@@ -700,14 +700,14 @@ def _stamp_anim_frames(st, W, H, cx, cy, hold=4.0, fps=30, dust=0.4, fade=0.2):
             lay = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(lay)
             # 충격파 링 (처음 0.35초)
             if q < 0.6:
-                qq = q / 0.6; r = big * (0.35 + 1.1 * qq); a = int(255 * dust * 1.6 * (1 - qq) ** 1.5); wdt = max(2, int(big * 0.06 * (1 - qq) + 2))
+                qq = q / 0.6; r = bd * (0.35 + 1.1 * qq); a = int(255 * dust * 1.6 * (1 - qq) ** 1.5); wdt = max(2, int(bd * 0.06 * (1 - qq) + 2))
                 d.ellipse([cx - r, cy - r * 0.45, cx + r, cy + r * 0.45], outline=(235, 225, 205, min(255, a)), width=wdt)
             # 먼지 구름: 바깥으로 퍼지며 위로 뜨고 커지다 사라짐
             for ang, spd, sz, br in puffs:
-                r = big * (0.35 + spd * 1.3 * (1 - (1 - q) ** 2)); x = cx + math.cos(ang) * r; y = cy + math.sin(ang) * r * 0.45 + sh * 0.3 - big * 0.35 * q * q
-                rad = sz * big * (0.6 + 1.6 * q); a = int(255 * dust * 1.5 * (1 - q) ** 1.3 * 0.9)
+                r = bd * (0.35 + spd * 1.3 * (1 - (1 - q) ** 2)); x = cx + math.cos(ang) * r; y = cy + math.sin(ang) * r * 0.45 + sh * 0.3 - bd * 0.35 * q * q
+                rad = sz * bd * (0.6 + 1.6 * q); a = int(255 * dust * 1.5 * (1 - q) ** 1.3 * 0.9)
                 c = int(150 + 60 * br); d.ellipse([x - rad, y - rad, x + rad, y + rad], fill=(c, c - 10, c - 25, min(255, a)))
-            lay = lay.filter(ImageFilter.GaussianBlur(big * 0.03)); fr.alpha_composite(lay)
+            lay = lay.filter(ImageFilter.GaussianBlur(bd * 0.03)); fr.alpha_composite(lay)
         s2 = st.resize((max(1, int(sw * scale)), max(1, int(sh * scale))), Image.LANCZOS)
         if abs(rot) > 0.05: s2 = s2.rotate(rot, resample=Image.BICUBIC, expand=True)
         if alpha < 1.0: s2.putalpha(s2.split()[3].point(lambda v: int(v * alpha)))

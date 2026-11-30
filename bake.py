@@ -314,7 +314,10 @@ def layout(W, H):
     return pos, ban
 
 
-ALPHA_PREMULT = True
+ALPHA_PREMULT = False          # 캡컷은 투명 영상을 보통 방식(색 따로, 투명도 따로)으로 읽음. True로 구우면 먼지가 검게 나옴 (실제 확인)
+CLEAR_DUST = 0.26              # 투명 영상의 도장 먼지 진하기 (통째 굽기는 0.4)
+CLEAR_DUST_MAX = 0.085         # 먼지 크기 기준의 상한 (화면 가로 대비). 금액이 길어도 먼지는 이 크기까지만
+CLEAR_AMT_SIZE, CLEAR_AMT_ALPHA = 1.2, 0.6   # 현재 금액 먼지: 크기(통째 굽기 1.6), 진하기 배율
 
 
 def cover_mask(fx, style, p):
@@ -378,13 +381,13 @@ def render_clear(dst, A, t0, W, H, fps):
                     ov = bcache[txt]; y1, x1 = min(H, by + ov.shape[0]), min(W, bx + ov.shape[1])
                     fr = np.zeros((H, W, 4), np.uint8); fr[by:y1, bx:x1] = ov[:y1 - by, :x1 - bx]
                     if sw is not None and sw <= i < sw + fxn:   # 숫자 바뀔 때 먼지
-                        cx_, cy_, ah_ = T._amount_center(ov, H); lay = T.amount_fx_layer(W, H, bx + cx_, by + cy_, ah_ * 1.6, (i - sw) / max(1, fxn))
+                        cx_, cy_, ah_ = T._amount_center(ov, H); lay = T.amount_fx_layer(W, H, bx + cx_, by + cy_, ah_ * CLEAR_AMT_SIZE, (i - sw) / max(1, fxn)); lay[..., 3] *= CLEAR_AMT_ALPHA
                         al = lay[..., 3]; rows = np.flatnonzero(al.any(1)); cols = np.flatnonzero(al.any(0))
                         if len(rows): _over(fr, lay[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1], int(rows[0]), int(cols[0]))
                     break
             if a is None and i in by_start:                    # 도장
                 a = by_start[i]; nd = int(0.27 * fps); hold = max(1, a["end"] - a["start"] - nd) / fps + 0.001
-                a["gen"] = C._stamp_anim_frames(a["img"], W, H, sx, sy, hold=hold, fps=fps, dust=cfg.get("dust", 0.4), fade=0.0); a["box"] = None
+                a["gen"] = C._stamp_anim_frames(a["img"], W, H, sx, sy, hold=hold, fps=fps, dust=CLEAR_DUST, fade=0.0, dust_big=min(max(a["img"].size), int(CLEAR_DUST_MAX * W))); a["box"] = None
             if a is not None:
                 if i >= a["end"]: a = None
                 else:
@@ -421,9 +424,9 @@ def render_clear(dst, A, t0, W, H, fps):
     snd = T.ensure_sound(); onset = T.sound_onset(snd); times = [max(0.0, s["hit"] / fps - onset) for s in A["stamps"]]
     cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", tmp, "-f", "lavfi", "-t", f"{N / fps:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]; parts = ["[1:a]anull[a0]"]; maps = ["[a0]"]
     for k, t in enumerate(times):
-        cmd += ["-i", snd]; ms = int(t * 1000); parts.append(f"[{2 + k}:a]volume={T.SOUND_VOL},adelay={ms}|{ms}[s{k}]"); maps.append(f"[s{k}]")
+        cmd += ["-i", snd]; ms = int(t * 1000); parts.append(f"[{2 + k}:a]aresample=48000,aformat=channel_layouts=stereo,volume={T.SOUND_VOL},adelay={ms}|{ms}[s{k}]"); maps.append(f"[s{k}]")
     fc = ";".join(parts) + ";" + "".join(maps) + f"amix=inputs={len(maps)}:duration=first:normalize=0[out]"
-    cmd += ["-filter_complex", fc, "-map", "0:v", "-map", "[out]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", dst]
+    cmd += ["-filter_complex", fc, "-map", "0:v", "-map", "[out]", "-c:v", "copy", "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", dst]      # 소리는 압축 안 함(48kHz) — 캡컷에서 확실히 읽히게
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r.returncode != 0: raise RuntimeError("소리 넣기 실패: " + r.stderr[-300:])
