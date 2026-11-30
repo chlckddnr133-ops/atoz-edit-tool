@@ -2,7 +2,7 @@
 """이윤열 1화 굽기 — 도장 25개 + 왼쪽 위 '현재 금액' + 전환을 한 번에 영상에 넣는다.
 사용: 이윤열1화_굽기.bat 더블클릭 → 내보낸 영상 고르기 → 1(1분 샘플) 또는 2(전체)
 영상은 ffmpeg로 처음부터 차례로 읽는다 (한글 경로·탐색 오차 문제 없음)."""
-import os, sys, json, time, subprocess, collections, traceback
+import math, os, sys, json, time, subprocess, collections, traceback
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import pe_trans as T, pe_core as C, pe_brush38 as B
@@ -180,7 +180,8 @@ def render(src, dst, A, t0, dur, W, H, fps, has_audio):
         h = T._half(st, fps); hmax = max(hmax, h); cutset.add(c)
         for j in range(max(0, c - h), min(N, c + h)):
             if j not in win: win[j] = (c, st, h)
-    cfg = dict(C.load_settings().get("stamp", {})); cfg.update(STAMP_POS)
+    pos_, BANNER_CFG = layout(W, H)
+    cfg = dict(C.load_settings().get("stamp", {})); cfg.update(pos_)
     pdir = os.path.join(HERE, "_미리보기"); os.makedirs(pdir, exist_ok=True)
     by_start = {}
     for s in A["stamps"]:
@@ -304,6 +305,126 @@ def render_overlay(dst, A, W, H, fps):
     return dst
 
 
+def layout(W, H):
+    """화면 비율에 맞는 도장·현재 금액 자리. 기준은 2342×1080(영상 122%). 16:9로 내보낸 영상이면 같은 그림 위치가 되게 환산"""
+    pos = dict(STAMP_POS); ban = dict(BANNER_CFG)
+    if W / max(1, H) < 1.95:                      # 16:9 (위아래가 안 잘린 화면)
+        f = 1080 / 1317.6; off = (1317.6 - 1080) / 2 / 1317.6
+        pos["pos_y"] = pos["pos_y"] * f + off; ban["y"] = ban["y"] * f + off; ban["size"] = ban["size"] * f
+    return pos, ban
+
+
+def cover_mask(fx, style, p):
+    """투명 영상용 전환: 잉크가 화면을 덮었다가(앞 절반) 걷힌다(뒤 절반). 1 = 잉크. 컷은 다 덮인 순간에 지나감"""
+    X, Y, W, H, k = fx.X, fx.Y, fx.W, fx.H, fx.k
+    ee = lambda t: 0.5 - 0.5 * math.cos(math.pi * min(1, max(0, t)))
+    first = p < 0.5; a = ee(p / 0.5) if first else ee((p - 0.5) / 0.5)
+    if style == "잉크 방울":
+        wob = 1 + 0.22 * (np.sin(fx.TH * 5 + p * 4) * 0.6 + np.sin(fx.TH * 9 - p * 6) * 0.4) * (fx.N1 * 0.8 + 0.2)
+        m = fx._sig((fx.R - fx.RMAX * 1.25 * a * wob) / (25 * k))
+    elif style == "잉크 띠":
+        sl = X + (Y - H / 2) * 0.35; lo = -0.2 * H - 60 * k; hi = W + 0.2 * H + 60 * k
+        m = fx._sig((sl - (lo + (hi - lo) * a) + 40 * k * (fx.NL - 0.5) * 2 + 12 * k * (fx.NF - 0.5) * 2) / (10 * k))
+    elif style == "구름 그림자":
+        m = fx._sig((X - (-0.35 * W + 1.7 * W * a) + 90 * k * (fx.N3 - 0.5)) / (70 * k))
+    else:                                          # 잉크 흘러내림 (원래 모양 그대로)
+        m = np.clip(((a * 1.3 - 0.1 - 0.16 * fx.NL[0:1, :]) * H - Y) / (24 * k) + 0.5, 0, 1)
+    m = np.clip(m, 0, 1).astype(np.float32)
+    return m if first else 1 - m
+
+
+def _over(fr, top, y0, x0):
+    """투명 바탕 fr(RGBA) 위에 top(RGBA, 보통 알파)을 얹음"""
+    h, w = top.shape[:2]; reg = fr[y0:y0 + h, x0:x0 + w]
+    ta = top[..., 3:4].astype(np.float32) / 255; ba = reg[..., 3:4].astype(np.float32) / 255
+    oa = ta + ba * (1 - ta); rgb = (top[..., :3].astype(np.float32) * ta + reg[..., :3].astype(np.float32) * ba * (1 - ta)) / np.maximum(oa, 1e-6)
+    reg[..., :3] = np.clip(rgb, 0, 255).astype(np.uint8); reg[..., 3:4] = np.clip(oa * 255, 0, 255).astype(np.uint8)
+
+
+def render_clear(dst, A, t0, W, H, fps):
+    """도장 + 현재 금액 + 전환(잉크 덮기) + 쿵 소리만 들어 있는 투명 영상. 캡컷 맨 위 트랙에 올려 쓰고, 필요 없는 구간은 잘라내면 됨"""
+    say("[3/3] 투명 영상 만들기 (도장·현재 금액·전환)")
+    N = A["N"]; fx = T.get_fx(W, H); pieces = A["pieces"]; pos, ban = layout(W, H)
+    win = {}
+    for c, st in A["cuts"]:
+        if c < 1 or c >= N: continue
+        h = T._half(st, fps)
+        for j in range(max(0, c - h), min(N, c + h)):
+            if j not in win: win[j] = (c, st, h)
+    cfg = dict(C.load_settings().get("stamp", {})); cfg.update(pos)
+    pdir = os.path.join(HERE, "_미리보기"); os.makedirs(pdir, exist_ok=True); by_start = {}
+    for s in A["stamps"]:
+        png = os.path.join(pdir, f"stamp_{s['n']}.png"); B.make_png(s["won"], png, scale=cfg.get("scale", 1.0), canvas_w=W, keep_small=cfg.get("keep_small", False))
+        s["img"] = Image.open(png).convert("RGBA"); by_start[s["start"]] = s
+    sx, sy = int(cfg["pos_x"] * W), int(cfg["pos_y"] * H); bx, by = int(ban["x"] * W), int(ban["y"] * H); fxn = int(T.AMOUNT_FX_SEC * fps)
+    ink = fx.INK[::-1].astype(np.float32); grain = (0.85 + 0.3 * (fx.NL[..., None] - 0.5)).astype(np.float32)
+    empty = bytes(W * H * 4); tmp = dst + ".video.mov"
+    enc = subprocess.Popen(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", f"{fps:.6f}", "-i", "-",
+                            "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le", "-qscale:v", "11", "-vendor", "apl0", "-r", f"{fps:.6f}", tmp], stdin=subprocess.PIPE)
+    a = None; t_ = time.time(); bcache = {}
+    try:
+        for i in range(N):
+            fr = None
+            for p in pieces:                                   # 현재 금액
+                if p["a"] <= i < p["b"]:
+                    val = p["start"]; sw = None
+                    for f_, v_ in p["ev"]:
+                        if i >= f_: val = v_; sw = f_
+                    txt = B.amount_text(val)
+                    if txt not in bcache: bcache.clear(); bcache[txt] = np.ascontiguousarray(T.banner_image(txt, W, H, ban))
+                    ov = bcache[txt]; y1, x1 = min(H, by + ov.shape[0]), min(W, bx + ov.shape[1])
+                    fr = np.zeros((H, W, 4), np.uint8); fr[by:y1, bx:x1] = ov[:y1 - by, :x1 - bx]
+                    if sw is not None and sw <= i < sw + fxn:   # 숫자 바뀔 때 먼지
+                        cx_, cy_, ah_ = T._amount_center(ov, H); lay = T.amount_fx_layer(W, H, bx + cx_, by + cy_, ah_ * 1.6, (i - sw) / max(1, fxn))
+                        al = lay[..., 3]; rows = np.flatnonzero(al.any(1)); cols = np.flatnonzero(al.any(0))
+                        if len(rows): _over(fr, lay[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1], int(rows[0]), int(cols[0]))
+                    break
+            if a is None and i in by_start:                    # 도장
+                a = by_start[i]; nd = int(0.27 * fps); hold = max(1, a["end"] - a["start"] - nd) / fps + 0.001
+                a["gen"] = C._stamp_anim_frames(a["img"], W, H, sx, sy, hold=hold, fps=fps, dust=cfg.get("dust", 0.4), fade=0.0); a["box"] = None
+            if a is not None:
+                if i >= a["end"]: a = None
+                else:
+                    try: buf = next(a["gen"])
+                    except StopIteration: buf = None; a = None
+                    if buf is not None:
+                        ov = np.frombuffer(buf, np.uint8).reshape(H, W, 4)
+                        if a["box"] is None or a["box"][0] is not buf:
+                            al = ov[..., 3]; rows = np.flatnonzero(al.any(1)); cols = np.flatnonzero(al.any(0))
+                            a["box"] = (buf, (int(rows[0]), int(rows[-1]) + 1, int(cols[0]), int(cols[-1]) + 1) if len(rows) else None)
+                        bb = a["box"][1]
+                        if bb:
+                            if fr is None: fr = np.zeros((H, W, 4), np.uint8)
+                            _over(fr, ov[bb[0]:bb[1], bb[2]:bb[3]], bb[0], bb[2])
+            if i in win:                                       # 전환: 잉크가 덮었다 걷힘
+                c, st, h = win[i]; m = cover_mask(fx, st, (i - (c - h) + 0.5) / (2 * h))[..., None]; r = 4 * m * (1 - m); shade = 1 - 0.25 * r
+                top = np.empty((H, W, 4), np.float32); ta = 1 - (1 - m) * shade
+                top[..., :3] = ink * grain * m * shade / np.maximum(ta, 1e-6); top[..., 3:4] = ta * 255
+                if fr is None: fr = np.zeros((H, W, 4), np.uint8)
+                _over(fr, np.clip(top, 0, 255).astype(np.uint8), 0, 0)
+            enc.stdin.write(empty if fr is None else fr.tobytes())
+            if (i + 1) % 300 == 0:
+                el = time.time() - t_; left = el / (i + 1) * (N - i - 1); say(f"   {(i + 1) * 100 // N:3d}%  ({mmss((i + 1) / fps)} / {mmss(N / fps)})  남은 시간 약 {int(left // 60)}분 {int(left % 60)}초")
+    finally:
+        try: enc.stdin.close()
+        except Exception: pass
+        enc.wait()
+    if enc.returncode != 0: raise RuntimeError("투명 영상 저장 실패 (ffmpeg). 디스크 공간을 확인해 주세요.")
+    snd = T.ensure_sound(); onset = T.sound_onset(snd); times = [max(0.0, s["hit"] / fps - onset) for s in A["stamps"]]
+    cmd = ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", tmp, "-f", "lavfi", "-t", f"{N / fps:.3f}", "-i", "anullsrc=r=48000:cl=stereo"]; parts = ["[1:a]anull[a0]"]; maps = ["[a0]"]
+    for k, t in enumerate(times):
+        cmd += ["-i", snd]; ms = int(t * 1000); parts.append(f"[{2 + k}:a]volume={T.SOUND_VOL},adelay={ms}|{ms}[s{k}]"); maps.append(f"[s{k}]")
+    fc = ";".join(parts) + ";" + "".join(maps) + f"amix=inputs={len(maps)}:duration=first:normalize=0[out]"
+    cmd += ["-filter_complex", fc, "-map", "0:v", "-map", "[out]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", dst]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if r.returncode != 0: raise RuntimeError("소리 넣기 실패: " + r.stderr[-300:])
+    finally:
+        try: os.remove(tmp)
+        except OSError: pass
+    return dst
+
+
 def writable(dst):
     """결과 파일을 쓸 수 있는지 미리 확인. CapCut 등에서 열려 있어 못 쓰면 _2, _3 … 이름으로 바꿈 (다 굽고 나서 실패하는 일 방지)"""
     stem, ext = os.path.splitext(dst)
@@ -333,16 +454,19 @@ def run(src, mode, plan=None, sample=None, out=None):
     W -= W % 2; H -= H % 2
     stem = os.path.splitext(src)[0]
     if mode == "sample": t0, d_ = sample; dst = out or stem + "_샘플1분.mp4"
+    elif mode == "clear_sample": t0, d_ = sample; dst = out or stem + f"_투명샘플_{int(t0 // 60)}분{int(t0 % 60):02d}초부터.mov"
+    elif mode == "clear": t0, d_ = 0.0, None; dst = out or stem + "_투명.mov"
     elif mode == "overlay": t0, d_ = 0.0, None; dst = out or stem + "_도장만.mov"
     else: t0, d_ = 0.0, None; dst = out or stem + "_도장완료.mp4"
     dst = writable(dst)
     try:
         import shutil
-        free = shutil.disk_usage(os.path.dirname(os.path.abspath(dst))).free / 1e9; need = 1.5 if mode == "sample" else 6
+        free = shutil.disk_usage(os.path.dirname(os.path.abspath(dst))).free / 1e9; need = 1.5 if mode in ("sample", "clear_sample") else (3 if mode == "clear" else 6)
         if free < need: raise RuntimeError(f"디스크에 빈 공간이 부족해요 (남은 공간 {free:.1f}GB, 필요 {need}GB쯤). 공간을 비우고 다시 실행해 주세요.")
     except OSError: pass
     A = analyse(src, plan, t0, d_, fps)
     if mode == "overlay": render_overlay(dst, A, W, H, fps)
+    elif mode in ("clear", "clear_sample"): render_clear(dst, A, t0, W, H, fps)
     else: render(src, dst, A, t0, d_, W, H, fps, has_audio)
     json.dump(dict(stamps=[{k: v for k, v in s.items() if k in ("n", "start", "hit", "end", "won")} for s in A["stamps"]], cuts=A["cuts"],
                    pieces=[dict(a=p["a"], b=p["b"], start=p["start"], ev=p["ev"]) for p in A["pieces"]], t0=t0, fps=fps), open(os.path.join(HERE, "last_run.json"), "w", encoding="utf-8"), ensure_ascii=False)

@@ -1,9 +1,9 @@
 {
- "version": "3.0",
- "notes": "v3.0: 용량 진단(없어도 되는 것 정리·클립 비우기/복구·편 옮기기·어디가 용량 먹는지 보기), 올리기 전 검사, 캡컷 백업 되살리기, 남은 공간 표시, 긴 작업 끝 알림·절전 방지, 기록 복사, 작업 순서 안내",
+ "version": "3.1",
+ "notes": "v3.1: 투명 영상 굽기 추가 (도장·현재 금액·전환·쿵 소리만 든 영상. 캡컷 맨 위 트랙에 얹고 필요 없는 곳은 잘라냄). 16:9 화면이면 도장·현재 금액 자리를 자동으로 맞춤",
  "files": {
-  "atoz_tool.py": "1bb0ed333cd5081a0dbd5580a97da05ee49bb86fc9f606c5a3fb35925680635b",
-  "bake.py": "f679b1e5a6cf25f54745339c4f9a5073fecf8bd58f843a7d47f3fdaa07e59a66",
+  "atoz_tool.py": "7d23a5f09885e612a76d1688fc20cf3035cb040602dc41b2fc5d45de35ec06aa",
+  "bake.py": "4d521cbbfb5ff43d6a0d019cb9053b32ff83186b1c5f4acb3a8335be45fcd53c",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f2e43c8622f8f351e3471c4e94363df72cfc3e955049e9820a49a153a86b0368",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",

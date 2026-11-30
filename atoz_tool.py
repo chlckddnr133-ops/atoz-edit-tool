@@ -6,7 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "3.0"
+VERSION = "3.1"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
@@ -353,7 +353,7 @@ def find_video(dur, extra_dirs=()):
                 fl = f.lower(); q = os.path.join(dp, f)
                 if not fl.endswith((".mp4", ".mov")) or q in seen: continue
                 stem = os.path.splitext(f)[0]
-                if stem.endswith("_light") or "_도장완료" in stem or "_샘플1분" in stem or "_도장만" in stem or stem == "원본": continue
+                if stem.endswith("_light") or "_도장완료" in stem or "_샘플1분" in stem or "_도장만" in stem or "_투명" in stem or stem == "원본": continue
                 seen.add(q)
                 try:
                     mt = os.path.getmtime(q)
@@ -392,10 +392,10 @@ class App(tk.Tk):
         ttk.Label(r, text="굽기 데이터", width=10).pack(side="left"); self.plan_cb = ttk.Combobox(r, state="readonly"); self.plan_cb.pack(side="left", fill="x", expand=True)
         ttk.Button(r, text="새로고침", command=self.refresh_plans).pack(side="left", padx=6)
         r = ttk.Frame(f3); r.pack(fill="x", padx=8, pady=4)
-        self.mode = tk.StringVar(value="full")
-        for txt, v in (("전체 굽기", "full"), ("1분 샘플만", "sample"), ("도장만 투명 영상", "overlay")): ttk.Radiobutton(r, text=txt, variable=self.mode, value=v).pack(side="left", padx=(0, 12))
+        self.mode = tk.StringVar(value="clear_sample")
+        for txt, v in (("투명 1분 샘플", "clear_sample"), ("투명 전체", "clear"), ("통째로 굽기(예전 방식)", "full"), ("통째 1분 샘플", "sample")): ttk.Radiobutton(r, text=txt, variable=self.mode, value=v).pack(side="left", padx=(0, 10))
         self.b_bk = ttk.Button(r, text="굽기", command=self.do_bake); self.b_bk.pack(side="right")
-        ttk.Label(f3, text="굽기 데이터(다운로드 폴더)와 내보낸 영상을 알아서 찾아요. 못 찾을 때만 영상을 물어봐요.", foreground="gray").pack(anchor="w", padx=8, pady=(0, 4))
+        ttk.Label(f3, text="굽기 데이터(다운로드 폴더)와 내보낸 영상을 알아서 찾아요.  투명 = 도장·현재 금액·전환만 든 영상 (캡컷 맨 위 트랙에 얹고, 필요 없는 곳은 잘라냄)", foreground="gray").pack(anchor="w", padx=8, pady=(0, 4))
         # ④ 복구
         f4 = ttk.LabelFrame(self, text=" ④ 캡컷 빨간색(미디어 분실) 복구 "); f4.pack(fill="x", **pad)
         r = ttk.Frame(f4); r.pack(fill="x", padx=8, pady=6)
@@ -627,7 +627,7 @@ class App(tk.Tk):
         if not src: return
         if src.lower().endswith("_light.mp4") and not messagebox.askyesno("확인", "이건 라이트(저화질) 파일 같아요.\n굽기는 캡컷에서 내보낸 원래 화질 영상으로 해야 해요.\n\n그래도 이 파일로 구울까요?"): return
         self.s["last_dir"] = os.path.dirname(src); save_set(self.s); mode = self.mode.get()
-        try: need = 1 + (os.path.getsize(src) / 1e9) * (2.0 if mode == "full" else 0.3)
+        try: need = 1 + (os.path.getsize(src) / 1e9) * (2.0 if mode == "full" else 0.3) + (2.0 if mode == "clear" else 0)
         except OSError: need = 3
         if not self.room_ok(need, "굽기", os.path.dirname(src)): return
         def job():
@@ -636,7 +636,15 @@ class App(tk.Tk):
             dst, A = bake.run(src, mode, plan=plan)
             self.log(f"\n✔ 끝! {int((time.time() - t) // 60)}분 {int((time.time() - t) % 60)}초 걸림  ·  도장 {len(A['stamps'])}개" + ("" if mode == "overlay" else f", 전환 {len(A['cuts'])}개"))
             self.log(f"만든 파일: {dst}")
-            if mode == "sample": self.log("→ 샘플이 괜찮으면 '전체 굽기'를 고르고 같은 영상으로 한 번 더 누르세요.")
+            if mode == "clear_sample":
+                import re as _re
+                m_ = _re.search(r"_투명샘플_(\d+)분(\d+)초부터", os.path.basename(dst)); at = f"{int(m_.group(1))}분 {int(m_.group(2))}초" if m_ else "샘플 시작 시각"
+                self.log(f"→ 캡컷: 이 파일을 맨 위 트랙의 [{at}] 자리에 올리세요 (크기 100% 그대로, 메인 트랙 소리는 켠 채로).")
+                self.log("   아래 영상이 비쳐 보이고 도장·현재 금액·전환이 맞으면 '투명 전체'를 고르고 한 번 더 누르세요. 검게 덮이면 클로드에게 알려주세요.")
+            elif mode == "clear":
+                self.log("→ 캡컷: 이 파일을 맨 위 트랙 0초에 올리세요 (크기 100% 그대로). 메인 트랙 소리는 그대로 켜두면 돼요 (이 파일엔 도장 쿵 소리만 있어요).")
+                self.log("   필요 없는 도장·전환은 그 구간만 잘라서 지우면 되고, 컷을 줄일 땐 메인 트랙과 이 파일을 같은 자리에서 같이 자르세요.")
+            elif mode == "sample": self.log("→ 샘플이 괜찮으면 '통째로 굽기'를 고르고 같은 영상으로 한 번 더 누르세요.")
             elif mode == "full": self.log("→ 캡컷: 이 파일을 메인 트랙 바로 위 0초에 올리고, 메인 트랙 소리를 끈 뒤, 자막·그림 트랙을 다시 켜세요.")
             else: self.log("→ 캡컷: 이 파일을 맨 위 트랙 0초에 올리세요 (크기 100% 그대로).")
             def ui():
