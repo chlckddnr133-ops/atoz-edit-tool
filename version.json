@@ -1,9 +1,9 @@
 {
- "version": "3.1",
- "notes": "v3.1: 투명 영상 굽기 추가 (도장·현재 금액·전환·쿵 소리만 든 영상. 캡컷 맨 위 트랙에 얹고 필요 없는 곳은 잘라냄). 16:9 화면이면 도장·현재 금액 자리를 자동으로 맞춤",
+ "version": "3.2",
+ "notes": "v3.2: 투명 영상의 먼지가 캡컷에서 허옇게 크게 뜨던 문제 고침 (1분 샘플을 다시 구워서 확인하세요)",
  "files": {
-  "atoz_tool.py": "7d23a5f09885e612a76d1688fc20cf3035cb040602dc41b2fc5d45de35ec06aa",
-  "bake.py": "4d521cbbfb5ff43d6a0d019cb9053b32ff83186b1c5f4acb3a8335be45fcd53c",
+  "atoz_tool.py": "19f1478044f126ef1474cd40b01652b4645e622c78b5658a710b79014e7f0425",
+  "bake.py": "45e8dac22cd8f857222019ca04d4b9ed51d80d2921486332874e24856f0defe4",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f2e43c8622f8f351e3471c4e94363df72cfc3e955049e9820a49a153a86b0368",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",

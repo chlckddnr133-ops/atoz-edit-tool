@@ -314,6 +314,9 @@ def layout(W, H):
     return pos, ban
 
 
+ALPHA_PREMULT = True
+
+
 def cover_mask(fx, style, p):
     """투명 영상용 전환: 잉크가 화면을 덮었다가(앞 절반) 걷힌다(뒤 절반). 1 = 잉크. 컷은 다 덮인 순간에 지나감"""
     X, Y, W, H, k = fx.X, fx.Y, fx.W, fx.H, fx.k
@@ -402,6 +405,11 @@ def render_clear(dst, A, t0, W, H, fps):
                 top[..., :3] = ink * grain * m * shade / np.maximum(ta, 1e-6); top[..., 3:4] = ta * 255
                 if fr is None: fr = np.zeros((H, W, 4), np.uint8)
                 _over(fr, np.clip(top, 0, 255).astype(np.uint8), 0, 0)
+            if fr is not None and ALPHA_PREMULT:               # 캡컷은 투명 영상의 색을 '투명도가 이미 곱해진 값'으로 읽음 → 미리 곱해서 줌 (안 그러면 먼지·가장자리가 허옇게 뜸)
+                ys = np.flatnonzero(fr[..., 3].any(1))
+                if len(ys):
+                    y0, y1 = int(ys[0]), int(ys[-1]) + 1; reg = fr[y0:y1]
+                    reg[..., :3] = (reg[..., :3].astype(np.uint16) * reg[..., 3:4] // 255).astype(np.uint8)
             enc.stdin.write(empty if fr is None else fr.tobytes())
             if (i + 1) % 300 == 0:
                 el = time.time() - t_; left = el / (i + 1) * (N - i - 1); say(f"   {(i + 1) * 100 // N:3d}%  ({mmss((i + 1) / fps)} / {mmss(N / fps)})  남은 시간 약 {int(left // 60)}분 {int(left % 60)}초")
