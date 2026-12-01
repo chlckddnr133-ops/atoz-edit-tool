@@ -1,9 +1,9 @@
 {
- "version": "3.3",
- "notes": "v3.3: 투명 영상 먼지를 작고 옅게, 검게 나오던 것 되돌림, 쿵 소리를 캡컷이 확실히 읽는 형식으로 바꿈. 굽기 기본을 '투명 전체'로",
+ "version": "3.4",
+ "notes": "v3.4: 투명 영상 전환 손봄 (대표님 피드백) - 잉크 방울 전환은 안 씀, 잉크 띠와 잉크 흘러내림은 더 빠르게",
  "files": {
-  "atoz_tool.py": "3bf3c66d802ba10af9e194805c20932993577561997670b81155027c7aaa7b5f",
-  "bake.py": "dfdeb44c880d3de6fbfc5d426849e49f754f00f19e9032841e4f8a77f91173fb",
+  "atoz_tool.py": "e26cf533657a4f234ef76fc654b692c8654a2fdff70d5a8a76e4c1d8be989761",
+  "bake.py": "ea0d779f70f303066768f5933595f362bd5b12f0535f1311ab89fe89027dd7ac",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f560dbf4f431bd4474406fb827be5910e7a83ef217b075acc164dd86a998422b",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",
