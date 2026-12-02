@@ -6,7 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "3.5"
+VERSION = "3.6"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
@@ -90,6 +90,21 @@ def probe_dur(p):
         r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", p], capture_output=True, text=True, **NOWIN)
         return float(r.stdout.strip())
     except Exception: return 0.0
+
+
+def probe_vid(p):
+    """(가로, 세로, 초당 프레임) — 못 읽으면 (0, 0, 0.0)"""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate", "-of", "csv=p=0", p], capture_output=True, text=True, **NOWIN)
+        w, h, fr = r.stdout.strip().split(",")[:3]; a, b = (fr.split("/") + ["1"])[:2]
+        return int(w), int(h), (float(a) / float(b) if float(b) else 0.0)
+    except Exception: return 0, 0, 0.0
+
+
+def low_quality(p):
+    """라이트·미리보기처럼 굽기에 쓰면 안 되는 저화질 영상인지 (초당 20장 미만이거나 세로 700 미만)"""
+    w, h, fps = probe_vid(p)
+    return (0 < fps < 20) or (0 < h < 700)
 
 
 def has_audio(p):
@@ -353,15 +368,18 @@ def find_video(dur, extra_dirs=()):
                 fl = f.lower(); q = os.path.join(dp, f)
                 if not fl.endswith((".mp4", ".mov")) or q in seen: continue
                 stem = os.path.splitext(f)[0]
-                if stem.endswith("_light") or "_도장완료" in stem or "_샘플1분" in stem or "_도장만" in stem or "_투명" in stem or stem == "원본": continue
+                if stem.endswith("_light") or "_도장완료" in stem or "_샘플1분" in stem or "_도장만" in stem or "_투명" in stem or "미리보기" in stem or stem == "원본": continue
                 seen.add(q)
                 try:
                     mt = os.path.getmtime(q)
                     if now - mt < 30 * 86400 and os.path.getsize(q) > 1_000_000: cands.append((mt, q))
                 except OSError: pass
+    low = None
     for mt, q in sorted(cands, reverse=True)[:60]:
-        if abs(probe_dur(q) - dur) <= 1.0: return q
-    return None
+        if abs(probe_dur(q) - dur) <= 1.0:
+            if not low_quality(q): return q                 # 길이가 같아도 저화질(라이트·확인용)은 건너뛰고 원래 화질을 찾음
+            low = low or q
+    return None if low else None
 
 
 class App(tk.Tk):
@@ -625,6 +643,9 @@ class App(tk.Tk):
         else:
             src = filedialog.askopenfilename(title=f"구울 영상 고르기 — 캡컷에서 내보낸 원래 화질 영상 ({mmss(plan['dur'])}짜리)", initialdir=self.s.get("last_dir") or desktop(), filetypes=[("영상", "*.mp4 *.mov"), ("전체", "*.*")])
         if not src: return
+        if not src.lower().endswith("_light.mp4") and low_quality(src):
+            w_, h_, f_ = probe_vid(src)
+            if not messagebox.askyesno("확인", f"이 영상은 저화질 같아요 ({w_}x{h_}, 초당 {f_:.0f}장).\n이걸로 구우면 도장·전환이 뚝뚝 끊겨요.\n굽기는 캡컷에서 내보낸 원래 화질 영상으로 해야 해요.\n\n그래도 이 파일로 구울까요?"): return
         if src.lower().endswith("_light.mp4") and not messagebox.askyesno("확인", "이건 라이트(저화질) 파일 같아요.\n굽기는 캡컷에서 내보낸 원래 화질 영상으로 해야 해요.\n\n그래도 이 파일로 구울까요?"): return
         self.s["last_dir"] = os.path.dirname(src); save_set(self.s); mode = self.mode.get()
         try: need = 1 + (os.path.getsize(src) / 1e9) * (2.0 if mode == "full" else 0.3) + (2.0 if mode == "clear" else 0)

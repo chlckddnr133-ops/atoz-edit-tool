@@ -1,8 +1,8 @@
 {
- "version": "3.5",
- "notes": "v3.5: 결과 화면만 짧게 스치는 컷에도 도장을 찍을 수 있게 함 (흑백 연패 구간 등)",
+ "version": "3.6",
+ "notes": "v3.6: 굽기 때 저화질 확인용 영상(미리보기·라이트)을 잘못 잡던 문제 고침 - 원래 화질 영상만 자동으로 고르고, 저화질이면 굽기 전에 물어봄",
  "files": {
-  "atoz_tool.py": "8dd1d93464d2a584057068da6f4999e768c14193f179733a8ccee54d9f90283f",
+  "atoz_tool.py": "5a6f31aaa879e378e0a4291f824930a9f36b7149161ff572bafd2d37e8090620",
   "bake.py": "09fc6996097112be4e4f079510cdbda69aeb48aea5827aea968b5c21e9fd073f",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f560dbf4f431bd4474406fb827be5910e7a83ef217b075acc164dd86a998422b",
