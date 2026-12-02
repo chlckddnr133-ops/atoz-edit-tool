@@ -112,6 +112,13 @@ class Reader:
         self.p.wait()
 
 
+def snap_amt(v):
+    """9999만 몇천 원처럼 1억 단위에서 10만 원 안쪽으로 모자란 금액은 1억 단위로 올려서 보여 준다 (맥스 판이 -9999만으로 찍혀 계산 오류처럼 보인다는 지적)"""
+    a = abs(int(v)); r = a % 10 ** 8
+    if a >= 10 ** 8 - 10 ** 5 and r >= 10 ** 8 - 10 ** 5: a += 10 ** 8 - r
+    return a if v >= 0 else -a
+
+
 def analyse(src, plan, t0, dur, fps):
     """실제 파일에서 컷·쾅·도장 끝을 프레임 단위로 다시 잡는다. 시간은 전부 t0 기준 프레임 번호"""
     say("[1/3] 화면 훑어보기 (컷·판 정리 시점 찾기)")
@@ -164,7 +171,7 @@ def analyse(src, plan, t0, dur, fps):
                 if abs(e - end) <= 3 and e > hf: end = e
             end = min(end, p["b"])
             if st < p["a"] or end - hf < 2: rep.append(f"  도장 {n}: 자리가 없어서 뺌 (쾅 {mmss(t0 + hf / fps)})"); continue
-            stamps.append(dict(n=n, start=st, hit=hf, end=end, won=s["amt"])); keep.append(n)
+            stamps.append(dict(n=n, start=st, hit=hf, end=end, won=snap_amt(s["amt"]))); keep.append(n)
             p["ev"].append((hf + int(round(T.AMOUNT_DELAY_FR / 30.0 * fps)), s["after"]))
             rep.append(f"  도장 {n:>2}  쾅 {mmss(t0 + hf / fps)}  끝 {mmss(t0 + end / fps)}  ({(end - hf) / fps:.1f}초)  {B.amount_text(s['amt'])}  현재 {B.amount_text(s['before'])} → {B.amount_text(s['after'])}   [{how}]")
         if p["stamps"] and keep and keep[0] != p["stamps"][0]: p["start"] = S[keep[0]]["before"]
@@ -319,7 +326,7 @@ def layout(W, H):
 
 
 CLEAR_SWAP = {"잉크 방울": "구름 그림자", "물러나며 덮음": "구름 그림자"}   # 대표님이 앞으로 안 쓰기로 한 전환 → 다른 것으로 바꿔 그림
-CLEAR_DUR = {"잉크 띠": 0.8, "잉크 흘러내림": 0.9}                              # 전환 길이(초). 예전 1.3 / 1.5 는 느리다는 지적
+CLEAR_DUR = {"잉크 띠": 0.8, "잉크 흘러내림": 0.9, "구름 그림자": 0.7}            # 전환 길이(초). 예전 1.3 / 1.5 / 1.1 은 느리다는 지적
 ALPHA_PREMULT = False          # 캡컷은 투명 영상을 보통 방식(색 따로, 투명도 따로)으로 읽음. True로 구우면 먼지가 검게 나옴 (실제 확인)
 CLEAR_DUST = 0.26              # 투명 영상의 도장 먼지 진하기 (통째 굽기는 0.4)
 CLEAR_DUST_MAX = 0.085         # 먼지 크기 기준의 상한 (화면 가로 대비). 금액이 길어도 먼지는 이 크기까지만

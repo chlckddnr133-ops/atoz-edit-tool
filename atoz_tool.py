@@ -6,7 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "3.6"
+VERSION = "3.7"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
