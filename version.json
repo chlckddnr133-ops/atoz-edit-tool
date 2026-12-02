@@ -1,9 +1,9 @@
 {
- "version": "3.7",
- "notes": "v3.7: 구름 그림자 전환 0.7초로 단축, 1억에서 몇천 원 모자란 금액(-9999만)은 -1억으로 표시",
+ "version": "3.8",
+ "notes": "v3.8: 결과 화면이 금방 넘어가는 판도 도장이 찍히게(결과가 뜨자마자 찍기)",
  "files": {
-  "atoz_tool.py": "bb07aef7d39ddd765eb05339529982502a1934b7e2b39d33e0ea69e541416bc8",
-  "bake.py": "efa54f9f50532ed952c7fa3ba636279a68e5cf472e57fc4f33353b0d435f2265",
+  "atoz_tool.py": "06c63eb36d119b7bf1f6d2e9008d55c0c085f99f43b52b1a0179b9f5f9d4e021",
+  "bake.py": "d3401e989a9be0eb671b8ded0180344d4d1aec9e4007a21e505ab189025091a9",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f560dbf4f431bd4474406fb827be5910e7a83ef217b075acc164dd86a998422b",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",

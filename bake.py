@@ -145,7 +145,7 @@ def analyse(src, plan, t0, dur, fps):
     found = {}
     for n in order:
         s = S[n]; ct = s["ct"]
-        if s.get("fix"):                                   # 결과 화면만 스치는 짧은 컷: 효과음을 찾지 않고 그 컷이 시작되자마자 찍음
+        if s.get("fix") or s.get("at") is not None:        # fix: 결과 화면만 스치는 짧은 컷 → 그 컷이 시작되자마자 / at: 결과 화면이 금방 넘어가는 판 → 정해 준 시각에
             if t0 <= ct < t1: found[n] = dict(sc=1.0, last=None, vp=None, fix=True)
             continue
         if ct - 2.5 < t0 or ct + 3.5 > t1: continue
@@ -159,7 +159,8 @@ def analyse(src, plan, t0, dur, fps):
         for j, n in enumerate(p["stamps"]):
             if n not in found: continue
             s = S[n]; f = found[n]
-            if f.get("fix"): last = (p["a"] + int(round(0.27 * fps)) + 1) / fps + T.HIT_BEFORE_LAST; how = "짧은 결과 화면 → 화면 시작에 맞춤"
+            if s.get("at") is not None: last = s["at"] - t0 + T.HIT_BEFORE_LAST; how = "결과 화면이 금방 넘어감 → 결과가 뜨자마자"
+            elif f.get("fix"): last = (p["a"] + int(round(0.27 * fps)) + 1) / fps + T.HIT_BEFORE_LAST; how = "짧은 결과 화면 → 화면 시작에 맞춤"
             elif f["last"] is not None and f["sc"] >= 0.6: last = f["last"] - t0; how = f"효과음 {f['sc']:.2f}"
             elif f["vp"] is not None: last = f["vp"] + delta; how = f"효과음 약함({f['sc']:.2f}) → 결과 화면 기준"
             else: last = s["ct"] - t0 + T.FALLBACK_AFTER_RESULT + T.HIT_BEFORE_LAST; how = f"효과음 약함({f['sc']:.2f}) → 결과 시각+1초"
@@ -173,7 +174,7 @@ def analyse(src, plan, t0, dur, fps):
             if st < p["a"] or end - hf < 2: rep.append(f"  도장 {n}: 자리가 없어서 뺌 (쾅 {mmss(t0 + hf / fps)})"); continue
             stamps.append(dict(n=n, start=st, hit=hf, end=end, won=snap_amt(s["amt"]))); keep.append(n)
             p["ev"].append((hf + int(round(T.AMOUNT_DELAY_FR / 30.0 * fps)), s["after"]))
-            rep.append(f"  도장 {n:>2}  쾅 {mmss(t0 + hf / fps)}  끝 {mmss(t0 + end / fps)}  ({(end - hf) / fps:.1f}초)  {B.amount_text(s['amt'])}  현재 {B.amount_text(s['before'])} → {B.amount_text(s['after'])}   [{how}]")
+            rep.append(f"  도장 {n:>2}  쾅 {mmss(t0 + hf / fps)}  끝 {mmss(t0 + end / fps)}  ({(end - hf) / fps:.1f}초)  {B.amount_text(snap_amt(s['amt']))}  현재 {B.amount_text(s['before'])} → {B.amount_text(s['after'])}   [{how}]")
         if p["stamps"] and keep and keep[0] != p["stamps"][0]: p["start"] = S[keep[0]]["before"]
         if p["stamps"] and not keep:                       # 샘플 구간이 도장 앞에서 끝나는 경우
             before = [S[m] for m in p["stamps"] if S[m]["ct"] - t0 < 0]
