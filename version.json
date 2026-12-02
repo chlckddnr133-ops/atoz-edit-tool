@@ -1,9 +1,9 @@
 {
- "version": "3.8",
- "notes": "v3.8: 결과 화면이 금방 넘어가는 판도 도장이 찍히게(결과가 뜨자마자 찍기)",
+ "version": "3.9",
+ "notes": "v3.9: 작업 이름 하나로 폴더 자동 정리 (바탕화면\\포커프로젝트\\작업이름 안에 내보낸것·보낼것·받은것·구운것)",
  "files": {
-  "atoz_tool.py": "06c63eb36d119b7bf1f6d2e9008d55c0c085f99f43b52b1a0179b9f5f9d4e021",
-  "bake.py": "d3401e989a9be0eb671b8ded0180344d4d1aec9e4007a21e505ab189025091a9",
+  "atoz_tool.py": "64bba7cccd54a48503ceb85b89dbeb01a1b436f078ee56b0bc5a822d05cb0852",
+  "bake.py": "25a3eafe84791fa9f1170c6306f1b8f1865c7a9022de910e7da9770dabf03083",
   "capcut_fix.py": "b4d7afb17c7f11c467e611a63caccda3b1ec2ca522da785ef1d0ef81b5e4cb61",
   "pe_core.py": "f560dbf4f431bd4474406fb827be5910e7a83ef217b075acc164dd86a998422b",
   "pe_trans.py": "3e5793915b8bc99209513fab0a70dade42a04159bb890cb2cca4b13ee32f8ddd",

@@ -465,7 +465,7 @@ def writable(dst):
     raise RuntimeError("결과 파일을 저장할 수 없어요. 영상이 있는 폴더에 쓰기 권한이 있는지 확인해 주세요.")
 
 
-def run(src, mode, plan=None, sample=None, out=None):
+def run(src, mode, plan=None, sample=None, out=None, out_dir=None):
     if plan is None: raise RuntimeError("굽기 데이터가 없어요.")
     if sample is None:      # 가운데쯤 도장 하나가 들어가는 1분
         cts = sorted(s["ct"] for s in plan["stamps"]); mid = cts[len(cts) // 2] if cts else plan["dur"] / 2
@@ -478,6 +478,7 @@ def run(src, mode, plan=None, sample=None, out=None):
     if not has_audio: raise RuntimeError("영상에 소리가 없어요. 게임 소리가 켜진 상태로 내보내야 도장 시점을 찾을 수 있어요.")
     W -= W % 2; H -= H % 2
     stem = os.path.splitext(src)[0]
+    if out_dir: os.makedirs(out_dir, exist_ok=True); stem = os.path.join(out_dir, os.path.basename(stem))   # 구운 파일은 작업 폴더의 구운것 칸으로
     if mode == "sample": t0, d_ = sample; dst = out or stem + "_샘플1분.mp4"
     elif mode == "clear_sample": t0, d_ = sample; dst = out or stem + f"_투명샘플_{int(t0 // 60)}분{int(t0 % 60):02d}초부터.mov"
     elif mode == "clear": t0, d_ = 0.0, None; dst = out or stem + "_투명.mov"

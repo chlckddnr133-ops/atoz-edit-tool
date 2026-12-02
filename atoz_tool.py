@@ -6,7 +6,7 @@ from tkinter import ttk, filedialog, messagebox
 
 import re, hashlib, zipfile, urllib.request
 
-VERSION = "3.8"
+VERSION = "3.9"
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 UPDATE_URL = os.environ.get("ATOZ_UPDATE_URL") or "https://raw.githubusercontent.com/chlckddnr133-ops/atoz-edit-tool/main/"
 BACKUP_DIR = os.path.join(HERE, "백업")
@@ -81,6 +81,61 @@ def desktop():
     return HOME
 
 
+SUB_OUT, SUB_SEND, SUB_GOT, SUB_BAKE = "1_캡컷에서_내보낸것", "2_클로드에게_보낼것", "3_클로드가_준것", "4_구운것"
+
+
+def proj_root(): return os.path.join(desktop(), "포커프로젝트")
+
+
+def clean_name(name):
+    name = (name or "").strip()
+    for ch in '\\/:*?"<>|': name = name.replace(ch, "_")
+    return name.strip(" .")
+
+
+def proj_list():
+    """작업 폴더 이름들, 최근에 만진 것부터"""
+    r = proj_root()
+    try: ds = [d for d in os.listdir(r) if os.path.isdir(os.path.join(r, d)) and not d.startswith((".", "_"))]
+    except OSError: return []
+    return sorted(ds, key=lambda d: -os.path.getmtime(os.path.join(r, d)))
+
+
+def proj_dirs(name, make=True):
+    """작업 폴더와 그 안 칸들. 반환: dict(root, out, send, got, bake)"""
+    root = os.path.join(proj_root(), name)
+    d = dict(root=root, out=os.path.join(root, SUB_OUT), send=os.path.join(root, SUB_SEND), got=os.path.join(root, SUB_GOT), bake=os.path.join(root, SUB_BAKE))
+    if make:
+        for p in d.values(): os.makedirs(p, exist_ok=True)
+    return d
+
+
+def move_into(src, dst_dir):
+    """파일을 폴더로 옮김 (같은 이름이 있으면 덮어씀). 실패하면 그대로 두고 원래 경로 반환"""
+    try:
+        os.makedirs(dst_dir, exist_ok=True); dst = os.path.join(dst_dir, os.path.basename(src))
+        if os.path.abspath(src) == os.path.abspath(dst): return dst
+        if os.path.exists(dst): os.remove(dst)
+        shutil.move(src, dst); return dst
+    except Exception: return src
+
+
+GOT_PATTERNS = ("굽기데이터*.json", "*.srt", "*미리보기*.mp4")
+
+
+def gather_got(dst_dir, days=14):
+    """다운로드 폴더에 있는, 클로드가 준 파일(굽기 데이터·자막·미리보기)을 작업 폴더로 옮김. 캡컷에 올려 쓰는 파일은 건드리지 않음"""
+    dl = os.path.join(HOME, "Downloads"); moved = []; now = time.time()
+    for pat in GOT_PATTERNS:
+        for p in glob.glob(os.path.join(dl, pat)):
+            try:
+                if os.path.isfile(p) and now - os.path.getmtime(p) < days * 86400:
+                    q = move_into(p, dst_dir)
+                    if q != p: moved.append(q)
+            except OSError: pass
+    return moved
+
+
 def mmss(t):
     t = int(t); return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60}:{t % 60:02d}"
 
@@ -121,10 +176,10 @@ def light_name(src):
     return stem + "_light.mp4"
 
 
-def make_light(src, log, status=lambda m: None):
+def make_light(src, log, status=lambda m: None, out_dir=None):
     """나한테(클로드) 보낼 작은 영상. 반환: 만든 파일 경로"""
-    os.makedirs(SEND_DIR, exist_ok=True)
-    dst = os.path.join(SEND_DIR, light_name(src)); dur = probe_dur(src)
+    out_dir = out_dir or SEND_DIR; os.makedirs(out_dir, exist_ok=True)
+    dst = os.path.join(out_dir, light_name(src)); dur = probe_dur(src)
     if dur <= 0: raise RuntimeError("영상을 못 읽었어요. 파일이 맞는지 확인해 주세요.")
     if not has_audio(src): log("※ 주의: 이 영상엔 소리가 없어요. 컷한 영상이면 게임 소리를 켜고 다시 내보내야 도장 시점을 찾을 수 있어요.")
     log(f"라이트 만드는 중: {os.path.basename(src)}  ({mmss(dur)})"); t = time.time()
@@ -325,10 +380,10 @@ RULES = """[대표님 기준 — 내보내기 전에 확인]
 """
 
 
-def find_plans():
-    """굽기 데이터 후보 (도구 폴더 + 다운로드 폴더), 새것부터"""
+def find_plans(extra=()):
+    """굽기 데이터 후보 (작업 폴더 + 도구 폴더 + 다운로드 폴더), 새것부터"""
     os.makedirs(PLAN_DIR, exist_ok=True); out = []
-    for d in (PLAN_DIR, os.path.join(HOME, "Downloads")):
+    for d in [x for x in extra if x and os.path.isdir(x)] + [PLAN_DIR, os.path.join(HOME, "Downloads")]:
         for p in glob.glob(os.path.join(d, PLAN_GLOB)):
             try:
                 j = json.load(open(p, encoding="utf-8"))
@@ -393,7 +448,9 @@ class App(tk.Tk):
         r = ttk.Frame(f1); r.pack(fill="x", padx=8, pady=4)
         ttk.Label(r, text="주소", width=6).pack(side="left"); self.url = tk.StringVar(); ttk.Entry(r, textvariable=self.url).pack(side="left", fill="x", expand=True)
         r = ttk.Frame(f1); r.pack(fill="x", padx=8, pady=4)
-        ttk.Label(r, text="이름", width=6).pack(side="left"); self.name = tk.StringVar(value=time.strftime("%m%d_") + "이윤열"); ttk.Entry(r, textvariable=self.name, width=28).pack(side="left")
+        _pl = proj_list(); _last = self.s.get("proj") if self.s.get("proj") in _pl else (_pl[0] if _pl else time.strftime("%m%d_") + "이윤열")
+        ttk.Label(r, text="작업", width=6).pack(side="left"); self.name = tk.StringVar(value=_last); self.name_cb = ttk.Combobox(r, textvariable=self.name, values=_pl, width=26); self.name_cb.pack(side="left")
+        ttk.Button(r, text="폴더 열기", command=self.open_proj).pack(side="left", padx=6)
         self.auto_light = tk.BooleanVar(value=self.s.get("auto_light", True)); ttk.Checkbutton(r, text="받은 뒤 라이트도 바로 만들기", variable=self.auto_light).pack(side="left", padx=12)
         self.b_dl = ttk.Button(r, text="받기", command=self.do_download); self.b_dl.pack(side="right")
         ttk.Button(r, text="쿠키 넣기", command=self.put_cookie).pack(side="right", padx=6)
@@ -402,17 +459,19 @@ class App(tk.Tk):
         f2 = ttk.LabelFrame(self, text=" ② 라이트 만들기 (클로드에게 보낼 작은 영상) "); f2.pack(fill="x", **pad)
         r = ttk.Frame(f2); r.pack(fill="x", padx=8, pady=6)
         self.b_li = ttk.Button(r, text="영상 고르고 만들기", command=self.do_light); self.b_li.pack(side="left")
-        ttk.Button(r, text="보낼 파일 폴더 열기", command=lambda: self.open_dir(SEND_DIR)).pack(side="left", padx=8)
+        ttk.Button(r, text="보낼 파일 폴더 열기", command=lambda: self.open_proj("send")).pack(side="left", padx=8)
         ttk.Label(r, text="컷한 영상은: 메인 트랙만 켜고 · 게임 소리 켜고 · 2342×1080 30프레임", foreground="gray").pack(side="left", padx=8)
         # ③ 굽기
         f3 = ttk.LabelFrame(self, text=" ③ 굽기 (도장 · 현재 금액 · 전환) "); f3.pack(fill="x", **pad)
         r = ttk.Frame(f3); r.pack(fill="x", padx=8, pady=4)
         ttk.Label(r, text="굽기 데이터", width=10).pack(side="left"); self.plan_cb = ttk.Combobox(r, state="readonly"); self.plan_cb.pack(side="left", fill="x", expand=True)
         ttk.Button(r, text="새로고침", command=self.refresh_plans).pack(side="left", padx=6)
+        ttk.Button(r, text="받은 파일 모으기", command=self.do_gather).pack(side="left")
         r = ttk.Frame(f3); r.pack(fill="x", padx=8, pady=4)
         self.mode = tk.StringVar(value="clear")
         for txt, v in (("투명 전체", "clear"), ("투명 1분 샘플", "clear_sample"), ("통째로 굽기(예전 방식)", "full"), ("통째 1분 샘플", "sample")): ttk.Radiobutton(r, text=txt, variable=self.mode, value=v).pack(side="left", padx=(0, 10))
         self.b_bk = ttk.Button(r, text="굽기", command=self.do_bake); self.b_bk.pack(side="right")
+        ttk.Label(f1, text="맨 위 '작업' 이름(예: 이윤열4화) 하나로 폴더가 생겨요: 바탕화면\\포커프로젝트\\작업이름  ←  원본·라이트·굽기 데이터·구운 파일이 전부 여기로 모여요. 캡컷 내보내기도 그 안 '1_캡컷에서_내보낸것'으로 하세요.", foreground="gray", wraplength=860, justify="left").pack(anchor="w", padx=8, pady=(0, 4))
         ttk.Label(f3, text="굽기 데이터(다운로드 폴더)와 내보낸 영상을 알아서 찾아요.  투명 = 도장·현재 금액·전환만 든 영상 (캡컷 맨 위 트랙에 얹고, 필요 없는 곳은 잘라냄)", foreground="gray").pack(anchor="w", padx=8, pady=(0, 4))
         # ④ 복구
         f4 = ttk.LabelFrame(self, text=" ④ 캡컷 빨간색(미디어 분실) 복구 "); f4.pack(fill="x", **pad)
@@ -486,6 +545,28 @@ class App(tk.Tk):
                 elif k == "call": m()
         except queue.Empty: pass
         self.after(80, self.pump)
+
+    def proj(self, make=True):
+        """지금 고른 작업 폴더들 (이름이 비었으면 None)"""
+        name = clean_name(self.name.get())
+        if not name: return None
+        if self.s.get("proj") != name: self.s["proj"] = name; save_set(self.s)
+        d = proj_dirs(name, make)
+        try: self.name_cb["values"] = proj_list()
+        except Exception: pass
+        return d
+
+    def open_proj(self, key="root"):
+        d = self.proj()
+        if not d: messagebox.showinfo("안내", "맨 위 '작업' 칸에 이름을 적어주세요. (예: 이윤열4화)"); return
+        self.open_dir(d[key])
+
+    def do_gather(self):
+        d = self.proj()
+        if not d: messagebox.showinfo("안내", "맨 위 '작업' 칸에 이름을 적어주세요. (예: 이윤열4화)"); return
+        got = gather_got(d["got"])
+        self.log(f"다운로드 폴더에서 {len(got)}개를 '{SUB_GOT}'로 옮겼어요." + ("".join("\n  · " + os.path.basename(p) for p in got) if got else " (옮길 게 없어요)"))
+        self.refresh_plans()
 
     def open_dir(self, d, select=None):
         try:
@@ -567,11 +648,10 @@ class App(tk.Tk):
         self.refresh_ck(); self.log("쿠키를 넣었어요.")
 
     def do_download(self):
-        url = self.url.get().strip(); name = self.name.get().strip()
+        url = self.url.get().strip(); name = clean_name(self.name.get())
         if "http" not in url: messagebox.showinfo("안내", "유튜브 주소를 붙여넣어 주세요."); return
-        for ch in '\\/:*?"<>|': name = name.replace(ch, "_")
-        if not name: messagebox.showinfo("안내", "이름을 적어주세요. (예: 1129_이윤열3화)"); return
-        proj = os.path.join(desktop(), "포커프로젝트", name); out = os.path.join(proj, "원본.mp4")
+        if not name: messagebox.showinfo("안내", "맨 위 '작업' 칸에 이름을 적어주세요. (예: 이윤열4화)"); return
+        pd = self.proj(); proj = pd["root"]; out = os.path.join(proj, "원본.mp4")
         if os.path.exists(out) and not messagebox.askyesno("확인", f"이미 받은 영상이 있어요.\n{out}\n\n지우고 다시 받을까요?"): return
         if not self.room_ok(12, "2시간짜리 방송 받기"): return
         self.s["auto_light"] = self.auto_light.get(); save_set(self.s); self.refresh_ck()
@@ -606,29 +686,33 @@ class App(tk.Tk):
                                    "→ 쿠키가 만료됐을 수 있어요. 쿠키 txt 를 새로 뽑아서 '쿠키 넣기' 버튼으로 바꾼 뒤 다시 눌러주세요." if age else "→ 방송 직후면 유튜브가 아직 처리 중일 수 있어요. 조금 뒤에 다시 해보세요."))
             self.log(f"✔ 받기 완료 ({mmss(probe_dur(out))}): {out}")
             if self.auto_light.get():
-                dst = make_light(out, self.log, self.status); self.after_light(dst)
+                dst = make_light(out, self.log, self.status, pd["send"]); self.after_light(dst)
         self.run_job(job)
 
     # ---------- ② 라이트
     def do_light(self):
-        src = filedialog.askopenfilename(title="라이트로 만들 영상 고르기", initialdir=self.s.get("last_dir") or desktop(), filetypes=[("영상", "*.mp4 *.mov *.mkv *.webm"), ("전체", "*.*")])
+        pd = self.proj()
+        if not pd: messagebox.showinfo("안내", "맨 위 '작업' 칸에 이름을 적어주세요. (예: 이윤열4화)"); return
+        start = pd["out"] if os.listdir(pd["out"]) else (self.s.get("last_dir") or pd["root"])
+        src = filedialog.askopenfilename(title="라이트로 만들 영상 고르기", initialdir=start, filetypes=[("영상", "*.mp4 *.mov *.mkv *.webm"), ("전체", "*.*")])
         if not src: return
         self.s["last_dir"] = os.path.dirname(src); save_set(self.s)
         def job():
-            dst = make_light(src, self.log, self.status); self.after_light(dst)
+            dst = make_light(src, self.log, self.status, pd["send"]); self.after_light(dst)
         self.run_job(job)
 
     def after_light(self, dst):
         def ui():
             try: self.clipboard_clear(); self.clipboard_append(dst)
             except Exception: pass
-            self.open_dir(SEND_DIR, dst)
+            self.open_dir(os.path.dirname(dst), dst)
         self.q.put(("call", ui))
         self.log("→ 열린 폴더의 파일을 클로드 채팅창에 끌어다 놓으세요. (파일 선택 창에서는 Ctrl+V → Enter 로도 돼요)")
 
     # ---------- ③ 굽기
     def refresh_plans(self):
-        self.plans = find_plans()
+        pd = self.proj(make=False)
+        self.plans = find_plans([pd["got"]] if pd else [])
         vals = [f"{j.get('name', os.path.basename(p))}   ·   {mmss(j['dur'])}   ·   도장 {len(j['stamps'])}개   ·   {time.strftime('%m/%d %H:%M', time.localtime(mt))}" for mt, p, j in self.plans]
         self.plan_cb["values"] = vals
         if vals: self.plan_cb.current(0)
@@ -638,7 +722,9 @@ class App(tk.Tk):
         self.refresh_plans()
         if not self.plans: messagebox.showinfo("안내", "굽기 데이터가 없어요.\n클로드가 준 '굽기데이터_○○.json' 파일을 받은 뒤 다시 눌러주세요."); return
         mt, pp, plan = self.plans[max(0, self.plan_cb.current())]
-        src = find_video(plan["dur"], [self.s.get("last_dir")])
+        pd = self.proj()
+        if not pd: messagebox.showinfo("안내", "맨 위 '작업' 칸에 이름을 적어주세요. (예: 이윤열4화)"); return
+        src = find_video(plan["dur"], [pd["out"], pd["root"], self.s.get("last_dir")])
         if src: self.log(f"구울 영상을 찾았어요: {src}")
         else:
             src = filedialog.askopenfilename(title=f"구울 영상 고르기 — 캡컷에서 내보낸 원래 화질 영상 ({mmss(plan['dur'])}짜리)", initialdir=self.s.get("last_dir") or desktop(), filetypes=[("영상", "*.mp4 *.mov"), ("전체", "*.*")])
@@ -650,11 +736,12 @@ class App(tk.Tk):
         self.s["last_dir"] = os.path.dirname(src); save_set(self.s); mode = self.mode.get()
         try: need = 1 + (os.path.getsize(src) / 1e9) * (2.0 if mode == "full" else 0.3) + (2.0 if mode == "clear" else 0)
         except OSError: need = 3
-        if not self.room_ok(need, "굽기", os.path.dirname(src)): return
+        if not self.room_ok(need, "굽기", pd["bake"]): return
         def job():
             import bake
             self.log(f"굽기 시작: {os.path.basename(src)}  ←  {plan.get('name', '')}"); t = time.time()
-            dst, A = bake.run(src, mode, plan=plan)
+            dst, A = bake.run(src, mode, plan=plan, out_dir=pd["bake"])
+            if os.path.dirname(os.path.abspath(pp)) == os.path.abspath(os.path.join(HOME, "Downloads")): move_into(pp, pd["got"])   # 쓴 굽기 데이터는 작업 폴더로
             self.log(f"\n✔ 끝! {int((time.time() - t) // 60)}분 {int((time.time() - t) % 60)}초 걸림  ·  도장 {len(A['stamps'])}개" + ("" if mode == "overlay" else f", 전환 {len(A['cuts'])}개"))
             self.log(f"만든 파일: {dst}")
             if mode == "clear_sample":
