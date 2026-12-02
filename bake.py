@@ -138,6 +138,9 @@ def analyse(src, plan, t0, dur, fps):
     found = {}
     for n in order:
         s = S[n]; ct = s["ct"]
+        if s.get("fix"):                                   # 결과 화면만 스치는 짧은 컷: 효과음을 찾지 않고 그 컷이 시작되자마자 찍음
+            if t0 <= ct < t1: found[n] = dict(sc=1.0, last=None, vp=None, fix=True)
+            continue
         if ct - 2.5 < t0 or ct + 3.5 > t1: continue
         sc, last = T.find_jingle(src, ct - 2.5, ct + 3.5)
         found[n] = dict(sc=sc, last=last, vp=vis_peak(G, ct - t0, fps))
@@ -149,13 +152,14 @@ def analyse(src, plan, t0, dur, fps):
         for j, n in enumerate(p["stamps"]):
             if n not in found: continue
             s = S[n]; f = found[n]
-            if f["last"] is not None and f["sc"] >= 0.6: last = f["last"] - t0; how = f"효과음 {f['sc']:.2f}"
+            if f.get("fix"): last = (p["a"] + int(round(0.27 * fps)) + 1) / fps + T.HIT_BEFORE_LAST; how = "짧은 결과 화면 → 화면 시작에 맞춤"
+            elif f["last"] is not None and f["sc"] >= 0.6: last = f["last"] - t0; how = f"효과음 {f['sc']:.2f}"
             elif f["vp"] is not None: last = f["vp"] + delta; how = f"효과음 약함({f['sc']:.2f}) → 결과 화면 기준"
             else: last = s["ct"] - t0 + T.FALLBACK_AFTER_RESULT + T.HIT_BEFORE_LAST; how = f"효과음 약함({f['sc']:.2f}) → 결과 시각+1초"
             hf = int(round((last - T.HIT_BEFORE_LAST) * fps)); st = hf - int(0.27 * fps)
             nxt = [S[m]["ct"] for m in p["stamps"][j + 1:]]
             hi = min(p["b"], int(round((nxt[0] - t0 - 2.5) * fps)) if nxt else p["b"], hf + int(20 * fps), N)
-            cl = table_clear(G, hf, hi, fps); end = cl if cl else hi
+            cl = None if f.get("fix") else table_clear(G, hf, hi, fps); end = cl if cl else hi
             for e in edges:
                 if abs(e - end) <= 3 and e > hf: end = e
             end = min(end, p["b"])
